@@ -2193,9 +2193,10 @@ export class Game {
       const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
-      if (this.actionQueued || this.jumpQueued) {
+      // Movement, jump and crouch are locked; only the Action button / E leaves the turret.
+      this.jumpQueued = false;
+      if (this.actionQueued) {
         this.actionQueued = false;
-        this.jumpQueued = false;
         this.exitTurret();
       }
       return;
