@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { MeshBatch } from "./batch";
 import type { AABB } from "./types";
+import { env } from "./world/env";
 
 export const FLOOR2_Y = 3.4;
 
@@ -47,7 +48,7 @@ export interface LargeBuildingResult {
   rooms: number;
 }
 
-interface Opening {
+export interface Opening {
   u0: number;
   u1: number;
   y0: number;
@@ -103,7 +104,7 @@ function overlaps(a0: number, a1: number, b0: number, b1: number): boolean {
   return a0 < b1 - 0.01 && a1 > b0 + 0.01;
 }
 
-function emitBand(
+export function emitBand(
   batch: MeshBatch,
   colliders: AABB[],
   axis: "x" | "z",
@@ -162,7 +163,7 @@ function windowSlots(u0: number, u1: number, blocked: Array<[number, number]>, w
   return slots;
 }
 
-function makeDoor(
+export function makeDoor(
   group: THREE.Group,
   colliders: AABB[],
   buildingId: string,
@@ -371,18 +372,21 @@ export function addLargeBuilding(
     const openings = [...groundOpenings[face.face], ...upperOpenings[face.face]];
     emitBand(batch, colliders, face.axis, face.wall0, face.wall1, face.u0, face.u1, 0, FLOOR2_Y, openings, color, 0);
     emitBand(batch, colliders, face.axis, face.wall0, face.wall1, face.u0, face.u1, FLOOR2_Y, h - 0.18, openings, color, 0);
-    for (const opening of openings) {
-      const frame = 0x2a3136;
+    openings.forEach((opening, openingIndex) => {
+      // At night every other window frame glows warm.
+      const lit = env.night && openingIndex % 2 === 0;
+      const frame = lit ? 0xffd890 : 0x2a3136;
+      const glow = lit ? 0xffc060 : 0;
       if (face.axis === "z") {
-        addVisual(batch, opening.u0 - 0.05, opening.u0 + 0.04, opening.y0, opening.y1, face.wall0 - 0.02, face.wall1 + 0.02, frame);
-        addVisual(batch, opening.u1 - 0.04, opening.u1 + 0.05, opening.y0, opening.y1, face.wall0 - 0.02, face.wall1 + 0.02, frame);
-        addVisual(batch, opening.u0, opening.u1, opening.y1, opening.y1 + 0.06, face.wall0 - 0.02, face.wall1 + 0.02, frame);
+        addVisual(batch, opening.u0 - 0.05, opening.u0 + 0.04, opening.y0, opening.y1, face.wall0 - 0.02, face.wall1 + 0.02, frame, glow);
+        addVisual(batch, opening.u1 - 0.04, opening.u1 + 0.05, opening.y0, opening.y1, face.wall0 - 0.02, face.wall1 + 0.02, frame, glow);
+        addVisual(batch, opening.u0, opening.u1, opening.y1, opening.y1 + 0.06, face.wall0 - 0.02, face.wall1 + 0.02, frame, glow);
       } else {
-        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y0, opening.y1, opening.u0 - 0.05, opening.u0 + 0.04, frame);
-        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y0, opening.y1, opening.u1 - 0.04, opening.u1 + 0.05, frame);
-        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y1, opening.y1 + 0.06, opening.u0, opening.u1, frame);
+        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y0, opening.y1, opening.u0 - 0.05, opening.u0 + 0.04, frame, glow);
+        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y0, opening.y1, opening.u1 - 0.04, opening.u1 + 0.05, frame, glow);
+        addVisual(batch, face.wall0 - 0.02, face.wall1 + 0.02, opening.y1, opening.y1 + 0.06, opening.u0, opening.u1, frame, glow);
       }
-    }
+    });
   }
 
   for (const [ax, bx, az, bz] of slabParts) {

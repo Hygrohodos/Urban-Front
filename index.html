@@ -30,6 +30,24 @@
             <div><span>Coins</span><strong id="menu-coins">0</strong></div>
             <div><span>Loadout</span><strong id="menu-loadout">Service Rifle</strong></div>
           </div>
+          <div class="match-setup" id="match-setup">
+            <div class="setup-row" role="radiogroup" aria-label="Map">
+              <span class="setup-label">Map</span>
+              <div class="seg" id="map-select">
+                <button type="button" class="seg-btn on" data-map="residential">Residential Block</button>
+                <button type="button" class="seg-btn" data-map="mainstreet">Main Street</button>
+                <button type="button" class="seg-btn" data-map="docks">Shipping Docks</button>
+              </div>
+            </div>
+            <div class="setup-row" role="radiogroup" aria-label="Time of day">
+              <span class="setup-label">Time</span>
+              <div class="seg" id="time-select">
+                <button type="button" class="seg-btn on" data-time="day">Day</button>
+                <button type="button" class="seg-btn" data-time="night">Night</button>
+              </div>
+            </div>
+            <p class="fine" id="map-blurb">Balanced street grid, 7 bases, HQ mortars</p>
+          </div>
           <div class="menu-actions">
             <button id="btn-deploy" class="btn primary" type="button">Deploy</button>
             <button id="btn-armory" class="btn" type="button">Armory</button>
@@ -77,12 +95,16 @@
             <li>Commanders redeploy after 10 seconds at any base their team still holds, including a contested base. If that base falls before you spawn, you return to headquarters or another friendly base.</li>
             <li>Matches last 10 minutes. Taking the enemy headquarters wins immediately. If the clock runs out, the higher score wins: 500 per base held at the end, 100 per capture, 50 per commander kill, and −20 per commander death. Soldier and bot kills award 0 points.</li>
             <li>Each base is a mini-fort with sandbag cover, wide gates, and four corner machine-gun turrets. Climb the stairs onto a tower to reach a turret. A turret never aims or fires unless a commander or soldier is manning it. Face an unoccupied turret and use Action to man it, then aim and fire it like a weapon. Action again exits. Bots and AI commanders man free corner turrets while defending or holding a fort. Shoot a turret to disable it for a short repair.</li>
-            <li>Search alleys, alcoves, and the overpass for shotguns, rockets, LMGs, snipers, shields, medkits, and grenade crates.</li>
+            <li>Search street lanes, sidewalks, and rooftops for shotguns, rockets, LMGs, snipers, shields, medkits, and grenade crates.</li>
             <li>Throw grenades with G, or the Grenade button above the left stick. Cars and propane tanks explode when shot or blasted, and nearby tanks or cars can chain-react.</li>
             <li>Every base fort has a Resupply crate and a Medic cabinet. Face a friendly Resupply station and use Action to refill reserve ammo and grenades, up to 3 grenades. Face a friendly Medic station while hurt and hold Action, or hold E, to heal slowly. Healing stops if you release, look away, step out of range, or reach full health.</li>
             <li>You, bots, and commanders start with 1 grenade and can carry 3. Assault rifles start with 150 reserve rounds and hold 300. Shotguns start with 50 and hold 100. The service pistol starts with 30 and holds 100.</li>
             <li>Bots and commanders start with one grenade. They lob grenades at enemies behind cover, manned corner turrets, or clustered targets, and they step away from incoming grenades. Grenades bounce off walls and buildings instead of passing through them.</li>
             <li>Bots, commanders, and manned turrets fire only when they can see an enemy's torso or head. A wall or building in the way makes them hold or move around the corner until the shot is clear.</li>
+            <li>Aim: headshots deal 1.75× damage and ping gold. On touch, the aim stick slows and gently pulls toward an enemy near your crosshair. Red arcs around the crosshair point toward incoming fire. Toggle ADS with Right-Click or the ADS button for a zoomed view and tighter spread; the Sniper gets a full scope.</li>
+            <li>Squad: orders go to up to 4 friendly bots within 25m. Follow Me (Z) keeps them at your side, Attack (X) pushes them at the enemy near your crosshair or the nearest enemy base, and Hold Here (H) makes them defend your current spot. Press the same order again to release them. They also return to normal AI if you die.</li>
+            <li>Streaks: 3 commander kills or base captures in a row without dying unlocks a UAV Radar Sweep (Q) that shows every enemy on the minimap for 15 seconds. Enemies are otherwise visible on the minimap only near your side. 5 unlocks a Supply Drop (Q): full shield, health, ammo and grenades.</li>
+            <li>Commanders get 2.5 seconds of spawn protection that ends early if they fire. The kill feed sits on the left, and banners warn when a friendly base is contested, under attack, captured or lost.</li>
             <li>Earn coins for captures, eliminations, and victories. Spend them in the Armory.</li>
             <li>Jump with Space or JMP. A jump reaches half a story. Face a ledge up to three-quarter story and press E, Space, or the Action button to mantle.</li>
             <li>Buildings one story and taller have ladders. Walk in, push forward to climb, pull back to descend, and jump to drop off.</li>
@@ -142,6 +164,22 @@
         </div>
         <div id="floaters" class="floaters"></div>
         <div id="damage-vignette" class="damage-vignette"></div>
+        <div id="protect-shimmer" class="protect-shimmer"></div>
+        <div id="scope" class="scope hidden" aria-hidden="true"></div>
+        <div id="damage-arcs" class="damage-arcs" aria-hidden="true"></div>
+        <div id="alert-banner" class="alert-banner hidden" aria-live="assertive"></div>
+        <div class="tactical-left">
+          <div id="squad-strip" class="squad-strip" aria-label="Squad orders">
+            <button id="squad-follow" class="pill" type="button">FOLLOW<em>Z</em></button>
+            <button id="squad-attack" class="pill" type="button">ATTACK<em>X</em></button>
+            <button id="squad-hold" class="pill" type="button">HOLD<em>H</em></button>
+          </div>
+          <div class="streak-row">
+            <button id="btn-streak" class="pill streak hidden" type="button">UAV [Q]</button>
+            <span id="streak-count" class="streak-count"></span>
+          </div>
+          <div id="killfeed" class="killfeed" aria-live="off"></div>
+        </div>
 
         <div id="touch" class="touch hidden">
           <button id="btn-grenade" class="touch-btn grenade" type="button">NADE 1</button>
@@ -155,13 +193,25 @@
             </div>
           </div>
           <button id="btn-fire" class="touch-btn fire" type="button">FIRE</button>
+          <button id="btn-ads" class="touch-btn ads" type="button">ADS</button>
           <button id="btn-jump" class="touch-btn jump" type="button">JMP</button>
           <button id="btn-view" class="touch-btn view-toggle" type="button">3RD</button>
         </div>
         <button id="btn-action" class="action-btn hidden" type="button">CLIMB</button>
 
+        <div id="mortar-ui" class="mortar-ui hidden">
+          <canvas id="mortar-map" width="720" height="720" aria-label="Mortar targeting map"></canvas>
+          <div class="mortar-panel">
+            <strong class="mortar-title">MORTAR</strong>
+            <span id="mortar-status" class="mortar-status" data-phase="ready">READY</span>
+            <span id="mortar-info" class="mortar-info"></span>
+            <button id="mortar-fire" class="mortar-btn fire" type="button">FIRE</button>
+            <button id="mortar-exit" class="mortar-btn" type="button">EXIT</button>
+          </div>
+        </div>
+
         <div id="duel-banner" class="duel-banner hidden">AI DUEL · BLUE COMMANDER VS RED COMMANDER · NO BOTS</div>
-        <div id="desktop-hint" class="desktop-hint">WASD move · Mouse look · Click fire · R reload · G grenade · Shift sprint · Space jump · E action · C crouch · V camera</div>
+        <div id="desktop-hint" class="desktop-hint">WASD move · Mouse look · Click fire · R reload · G grenade · Shift sprint · Space jump · E action · C crouch · V camera · Right-click ADS · Z/X/H squad · Q streak</div>
       </div>
 
       <section id="pause" class="screen hidden">

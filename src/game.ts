@@ -3,7 +3,26 @@ import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
 import { PICKUP_LABEL, WEAPONS } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
-import { buildCity, ONE_STORY_HEIGHT, OVERPASS_Z0, OVERPASS_Z1, type CityMap } from "./map";
+import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
+import { buildMap } from "./maps";
+import { AiTraversal, CHUTE_FALL, glideSpeed, makeCanopy, ZIP_SPEED } from "./systems/traversal";
+import { LampRig, timeOfDay } from "./world/lights";
+import {
+  MORTAR_BLAST_DAMAGE,
+  MORTAR_BLAST_RADIUS,
+  MORTAR_RELOAD_AFTER_IMPACT,
+  MORTAR_USE_RANGE,
+  MortarOverlay,
+  clampToRange,
+  makeMortarTube,
+  mortarFlightTime,
+  mortarMaxRange,
+  muzzleOf,
+  shellPeak,
+  shellPosition,
+  type MortarState,
+  type OverlayUnit,
+} from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
 import { makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
@@ -25,6 +44,8 @@ export interface GameOptions {
   bots?: boolean;
   simSpeed?: number;
   revives?: boolean;
+  map?: MapId;
+  night?: boolean;
 }
 
 export interface TeamScore {
@@ -143,6 +164,22 @@ interface Actor {
   evadeUntil: number;
   evadeX: number;
   evadeZ: number;
+  protectUntil: number;
+  bubble: THREE.Mesh | null;
+}
+
+type SquadOrder = "follow" | "attack" | "hold";
+
+interface FeedEntry {
+  text: string;
+  killer: "blue" | "red" | "none";
+  victim: "blue" | "red";
+  born: number;
+}
+
+interface DamageArc {
+  angle: number;
+  born: number;
 }
 
 interface BaseState {
@@ -377,6 +414,19 @@ const HEAL_RATE = 18;
 const NADE_RADIUS = 0.19;
 const NADE_BOUNCE = 0.4;
 const NADE_WALL_DAMP = 0.9;
+const HEADSHOT_MULT = 1.75;
+const SPAWN_PROTECT = 2.5;
+const SQUAD_RANGE = 25;
+const SQUAD_MAX = 4;
+const UAV_SECONDS = 15;
+const STREAK_UAV = 3;
+const STREAK_DROP = 5;
+const FEED_SECONDS = 5;
+const FEED_MAX = 5;
+const ARC_SECONDS = 1.4;
+const ADS_RATE = 9;
+const ASSIST_CONE = 0.1;
+const SQUAD_LABEL: Record<SquadOrder, string> = { follow: "Follow Me", attack: "Attack", hold: "Hold Here" };
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -432,6 +482,10 @@ export class Game {
   private tracers: Tracer[] = [];
   private turrets: TurretState[] = [];
   private mannedTurret: TurretState | null = null;
+  /** Player-manned HQ mortar pits. Only the player ever mans one; bots and AI commanders never touch them. */
+  private mortars: MortarState[] = [];
+  private mannedMortar: MortarState | null = null;
+  private mortarOverlay = new MortarOverlay();
   private cars: CarState[] = [];
   private tanks: TankState[] = [];
   private grenadesLive: GrenadeState[] = [];
@@ -513,6 +567,40 @@ export class Game {
   private progress = new Map<number, { x: number; z: number; t: number }>();
   private stuckAnchor = new Map<number, { x: number; z: number; t: number }>();
   private gatePick = new Map<number, { key: string; t: number; gate: { x: number; z: number; ix: number; iz: number; ox: number; oz: number } }>();
+  private headshotFlag = false;
+  private ads = false;
+  private adsT = 0;
+  private headTimer = 0;
+  private shake = 0;
+  private stepClock = 0;
+  private arcs: DamageArc[] = [];
+  private feed: FeedEntry[] = [];
+  private feedKey = "";
+  private squadOrder: SquadOrder | null = null;
+  private squadIds = new Set<number>();
+  private squadPoint = { x: 0, z: 0 };
+  private streak = 0;
+  private uavReady = false;
+  private dropReady = false;
+  private uavUntil = 0;
+  private mapId: MapId = "residential";
+  private night = false;
+  private lampRig: LampRig | null = null;
+  private flashLight: THREE.PointLight | null = null;
+  private flashLife = 0;
+  private aiTravel!: AiTraversal;
+  private aiHops = new Map<number, number>();
+  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number }>();
+  private inTravelSteer = false;
+  private ladderIntent = new Map<number, { baseId: string; t: number }>();
+  /** Parachute state for the player. */
+  private chuteEquipped = false;
+  private chuteOpen = false;
+  private chuteMesh: THREE.Group | null = null;
+  private peakY = 0;
+  private zipRide: { zip: number; reverse: boolean; t: number; dur: number } | null = null;
+  private alertTimer = 0;
+  private baseWatch = new Map<string, { contested: boolean; attacked: boolean }>();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -532,17 +620,26 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.scene.background = new THREE.Color(0x7f96ad);
-    this.scene.fog = new THREE.Fog(0x8ea0b0, 55, 145);
-    this.city = buildCity();
+    this.mapId = options.map ?? "residential";
+    this.night = options.night === true;
+    const tod = timeOfDay(this.night);
+    this.scene.background = new THREE.Color(tod.background);
+    this.scene.fog = new THREE.Fog(tod.fog, tod.fogNear, tod.fogFar);
+    this.city = buildMap(this.mapId, this.night);
     indexColliders(this.city.colliders);
     this.scene.add(this.city.group);
+    this.aiTravel = new AiTraversal(this.scene);
     this.sky = this.makeSky();
     this.scene.add(this.sky);
-    this.scene.add(new THREE.HemisphereLight(0xe7f0fa, 0x6a5a48, 1.25));
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.35);
+    this.scene.add(new THREE.HemisphereLight(tod.hemiSky, tod.hemiGround, tod.hemiIntensity));
+    const sun = new THREE.DirectionalLight(tod.sun, tod.sunIntensity);
     sun.position.set(30, 50, -20);
     this.scene.add(sun);
+    if (this.night) {
+      this.lampRig = new LampRig(this.scene, this.city.lamps);
+      this.flashLight = new THREE.PointLight(0xffd9a0, 0, 26, 1.5);
+      this.scene.add(this.flashLight);
+    }
     this.camera.add(this.viewmodel);
     this.scene.add(this.camera);
     this.viewmodel.visible = false;
@@ -658,6 +755,9 @@ export class Game {
         pitch: t.model.head.rotation.x,
       })),
       mannedTurret: this.mannedTurret?.id ?? null,
+      mortars: this.mortarSnapshot(),
+      map: { id: this.mapId, night: this.night, lamps: this.city.lamps.length },
+      chute: { equipped: this.chuteEquipped, open: this.chuteOpen, zip: Boolean(this.zipRide) },
       grenades: this.grenadeCount,
       grenadeRadius: 0.19,
       liveGrenades: this.grenadesLive.map((nade) => ({
@@ -839,6 +939,7 @@ export class Game {
 
   teleport(x: number, z: number, y?: number): void {
     this.exitTurret();
+    this.exitMortar();
     this.ladder = null;
     this.mantle = null;
     this.vy = 0;
@@ -896,8 +997,9 @@ export class Game {
   }
 
   throwGrenade(): void {
-    if (!this.player?.alive || this.grenadeCount <= 0 || this.mannedTurret) return;
+    if (!this.player?.alive || this.grenadeCount <= 0 || this.mannedTurret || this.mannedMortar) return;
     this.grenadeCount -= 1;
+    this.player.protectUntil = 0;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     const mesh = makeGrenadeMesh();
@@ -973,11 +1075,22 @@ export class Game {
     canvas.height = 64;
     const ctx = canvas.getContext("2d")!;
     const grad = ctx.createLinearGradient(0, 0, 0, 64);
-    grad.addColorStop(0, "#4d6f96");
-    grad.addColorStop(0.48, "#d7b48a");
-    grad.addColorStop(1, "#8aa0b2");
+    if (this.night) {
+      grad.addColorStop(0, "#04060e");
+      grad.addColorStop(0.5, "#0d1630");
+      grad.addColorStop(1, "#141c2c");
+    } else {
+      grad.addColorStop(0, "#4d6f96");
+      grad.addColorStop(0.48, "#d7b48a");
+      grad.addColorStop(1, "#8aa0b2");
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 64);
+    if (this.night) {
+      // Stars.
+      ctx.fillStyle = "#cfd8ff";
+      for (let i = 0; i < 9; i++) ctx.fillRect((i * 7) % 16, (i * 11) % 28, 1, 1);
+    }
     const tex = new THREE.CanvasTexture(canvas);
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(160, 16, 12),
@@ -1006,6 +1119,13 @@ export class Game {
     for (const tank of this.tanks) this.scene.remove(tank.mesh);
     for (const nade of this.grenadesLive) this.scene.remove(nade.mesh);
     for (const blast of this.blasts) this.scene.remove(blast.fire, blast.core, blast.smoke);
+    for (const mortar of this.mortars) {
+      this.scene.remove(mortar.tube);
+      if (mortar.shell) this.scene.remove(mortar.shell.mesh);
+    }
+    this.mortars = [];
+    this.mannedMortar = null;
+    this.mortarOverlay.close();
     this.bots = [];
     this.bases = [];
     this.pickups = [];
@@ -1021,6 +1141,21 @@ export class Game {
     this.grenadesLive = [];
     this.blasts = [];
     this.grenadeCount = 1;
+    this.ads = false;
+    this.adsT = 0;
+    this.headTimer = 0;
+    this.shake = 0;
+    this.arcs = [];
+    this.feed = [];
+    this.feedKey = "";
+    this.squadOrder = null;
+    this.squadIds.clear();
+    this.streak = 0;
+    this.uavReady = false;
+    this.dropReady = false;
+    this.uavUntil = 0;
+    this.alertTimer = 0;
+    this.baseWatch.clear();
     this.teamNadeReady = { blue: 0, red: 0 };
     this.nadeThrows = 0;
     this.nadeBotThrows = 0;
@@ -1074,6 +1209,9 @@ export class Game {
     this.climbQueued = false;
     this.mantle = null;
     this.ladder = null;
+    this.aiTravel.clear();
+    this.aiWalk.clear();
+    this.aiHops.clear();
     this.sprinting = false;
     this.jumpPeak = 0;
     this.trackingJump = false;
@@ -1086,28 +1224,28 @@ export class Game {
     const maxHp = COMMANDER_HP + this.save.upgrades.health * 12;
     const maxShield = this.save.upgrades.shield * 10;
     if (this.ai3v3) {
-      this.player = this.spawnActor("commander", "blue", -3.2, -43.4, COMMANDER_HP, 40);
+      this.player = this.spawnAtHome("commander", "blue", -3.2, COMMANDER_HP, 40);
       this.player.speed = 5.4;
       this.player.label = "Blue 1";
-      this.extraCommanders.push(this.spawnActor("commander", "blue", 0, -43.4, COMMANDER_HP, 40));
-      this.extraCommanders.push(this.spawnActor("commander", "blue", 3.2, -43.4, COMMANDER_HP, 40));
+      this.extraCommanders.push(this.spawnAtHome("commander", "blue", 0, COMMANDER_HP, 40));
+      this.extraCommanders.push(this.spawnAtHome("commander", "blue", 3.2, COMMANDER_HP, 40));
       this.extraCommanders[0].label = "Blue 2";
       this.extraCommanders[1].label = "Blue 3";
-      this.commander = this.spawnActor("commander", "red", -3.2, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", -3.2, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red 1";
-      const red2 = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
-      const red3 = this.spawnActor("commander", "red", 3.2, 43.4, COMMANDER_HP, 40);
+      const red2 = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
+      const red3 = this.spawnAtHome("commander", "red", 3.2, COMMANDER_HP, 40);
       red2.label = "Red 2";
       red3.label = "Red 3";
       this.extraCommanders.push(red2, red3);
       for (const unit of this.extraCommanders) unit.speed = 5.4;
       this.log("start", "3v3 started. Three Blue commanders vs three Red commanders. No bots, no revives.");
     } else if (this.aiDuel || this.aiMatch) {
-      this.player = this.spawnActor("commander", "blue", 0, -43.4, COMMANDER_HP, 40);
+      this.player = this.spawnAtHome("commander", "blue", 0, COMMANDER_HP, 40);
       this.player.speed = 5.4;
       this.player.label = "Blue";
-      this.commander = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red";
       this.log(
@@ -1117,13 +1255,14 @@ export class Game {
           : "AI duel started. Blue commander vs Red commander. Soldier bots disabled.",
       );
     } else {
-      this.player = this.spawnActor("player", "blue", 0, -43.4, maxHp, maxShield);
+      this.player = this.spawnAtHome("player", "blue", 0, maxHp, maxShield);
       this.player.label = "You";
-      this.commander = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red";
     }
 
+    this.grantSpawnChute();
     const primary = WEAPONS[this.save.loadout];
     this.weapons = [
       { id: primary.id, mag: primary.mag, reserve: primary.reserve },
@@ -1262,6 +1401,29 @@ export class Game {
       });
     }
 
+    for (const anchor of this.city.mortars) {
+      const tube = makeMortarTube();
+      tube.position.set(anchor.x, anchor.y, anchor.z);
+      tube.rotation.y = anchor.faction === "blue" ? 0 : Math.PI;
+      this.scene.add(tube);
+      const home = anchor.faction === "blue" ? 1 : -1;
+      this.mortars.push({
+        id: anchor.id,
+        baseId: anchor.baseId,
+        faction: anchor.faction,
+        x: anchor.x,
+        y: anchor.y,
+        z: anchor.z,
+        tube,
+        phase: "ready",
+        reload: 0,
+        aimX: anchor.x,
+        aimZ: anchor.z + home * 30,
+        shell: null,
+        shots: 0,
+      });
+    }
+
     this.refreshLocks();
     this.log("clock", "Match clock started at 10:00.");
     this.lockState = {
@@ -1344,7 +1506,20 @@ export class Game {
       evadeUntil: 0,
       evadeX: x,
       evadeZ: z,
+      protectUntil: 0,
+      bubble: null,
     };
+    if (kind !== "bot") {
+      const bubble = new THREE.Mesh(
+        new THREE.SphereGeometry(1.15, 14, 10),
+        new THREE.MeshBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: 0.22, depthWrite: false }),
+      );
+      bubble.position.y = 0.95;
+      bubble.scale.y = 1.12;
+      bubble.visible = false;
+      model.root.add(bubble);
+      actor.bubble = bubble;
+    }
     if (kind === "player") actor.speed = 7.4 * (1 + this.save.upgrades.speed * 0.04);
     this.place(actor);
     return actor;
@@ -1400,6 +1575,12 @@ export class Game {
         this.actionHeld = true;
       }
       if (e.code === "KeyG") this.throwGrenade();
+      if (!e.repeat) {
+        if (e.code === "KeyZ") this.squadCommand("follow");
+        if (e.code === "KeyX") this.squadCommand("attack");
+        if (e.code === "KeyH") this.squadCommand("hold");
+        if (e.code === "KeyQ") this.useStreak();
+      }
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
@@ -1416,14 +1597,17 @@ export class Game {
       this.audio.unlock();
       if (document.pointerLockElement !== canvas) canvas.requestPointerLock();
       if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.toggleAds();
     });
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("mouseup", () => {
       this.mouseDown = false;
     });
     window.addEventListener("mousemove", (e) => {
       if (document.pointerLockElement !== canvas || this.paused) return;
-      this.yaw -= e.movementX * 0.0022;
-      this.pitch -= e.movementY * 0.0022;
+      const k = 0.0022 * this.zoomScale();
+      this.yaw -= e.movementX * k;
+      this.pitch -= e.movementY * k;
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     });
 
@@ -1476,6 +1660,43 @@ export class Game {
     $("btn-action").addEventListener("pointercancel", releaseAction);
     $("btn-action").addEventListener("pointerleave", releaseAction);
     $("btn-view").addEventListener("click", () => this.toggleView());
+    this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
+    this.mortarOverlay.onFire = () => this.fireMortar();
+    this.mortarOverlay.onExit = () => this.exitMortar();
+    const tap = (id: string, fn: () => void) => {
+      $(id).addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        this.audio.unlock();
+        fn();
+      });
+    };
+    tap("btn-ads", () => this.toggleAds());
+    tap("btn-streak", () => this.useStreak());
+    tap("squad-follow", () => this.squadCommand("follow"));
+    tap("squad-attack", () => this.squadCommand("attack"));
+    tap("squad-hold", () => this.squadCommand("hold"));
+  }
+
+  toggleAds(): void {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return;
+    this.ads = !this.ads;
+  }
+
+  /** Current look-direction sensitivity scale: tighter while zoomed. */
+  private zoomScale(): number {
+    return 1 - 0.55 * this.adsT;
+  }
+
+  /** Zoomed FOV for the active weapon. Sniper gets the tightest scope. */
+  private adsFov(): number {
+    const id = this.weapons[this.slot]?.id;
+    if (id === "sniper") return 24;
+    if (id === "shotgun" || id === "sidearm" || id === "rocket") return 56;
+    return 44;
+  }
+
+  private scoped(): boolean {
+    return this.adsT > 0.6 && this.weapons[this.slot]?.id === "sniper";
   }
 
   private onStick(e: PointerEvent, down: boolean): void {
@@ -1622,6 +1843,22 @@ export class Game {
     this.hitTimer = Math.max(0, this.hitTimer - dt);
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     this.viewFlash = Math.max(0, this.viewFlash - dt);
+    this.headTimer = Math.max(0, this.headTimer - dt);
+    this.shake *= Math.exp(-5.5 * dt);
+    if (this.shake < 0.01) this.shake = 0;
+    if (this.mannedTurret || !this.player.alive) this.ads = false;
+    this.adsT += ((this.ads ? 1 : 0) - this.adsT) * Math.min(1, ADS_RATE * dt);
+    if (this.alertTimer > 0) {
+      this.alertTimer -= dt;
+      if (this.alertTimer <= 0) $("alert-banner").classList.add("hidden");
+    }
+    if (this.lampRig) this.lampRig.update(dt, this.camera.position.x, this.camera.position.z);
+    if (this.flashLight) {
+      this.flashLife = Math.max(0, this.flashLife - dt);
+      this.flashLight.intensity = this.flashLife > 0 ? 5.5 * (this.flashLife / 0.07) : 0;
+    }
+    this.updateSquad();
+    this.updateProtection();
     if (this.spectator()) {
       for (const me of this.commanders()) {
         const foe = this.nearestFoe(me);
@@ -1638,6 +1875,7 @@ export class Game {
     this.updateTurrets(dt);
     this.updateCars(dt);
     this.updateGrenades(dt);
+    this.updateMortars(dt);
     this.updateBlasts(dt);
     this.updatePickups(dt);
     updateDoors(this.city.doors, dt);
@@ -1658,14 +1896,38 @@ export class Game {
 
   private updatePlayer(dt: number): void {
     if (!this.player.alive) {
+      this.exitMortar();
       this.playerRespawn -= dt;
       if (!this.spectator()) this.keepSpawnChoice();
       if (this.playerRespawn <= 0) this.respawnPlayer();
       return;
     }
+    if (this.mannedMortar) {
+      // The player stands at the pit and works the map overlay; movement and weapons are locked out.
+      this.actionHeld = false;
+      this.jumpQueued = false;
+      this.player.yaw = this.yaw;
+      if (this.time - this.lastHurt > 3.2 && this.player.hp < this.player.maxHp) {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 7 * dt);
+      }
+      this.tryPickup();
+      if (this.actionQueued) {
+        this.actionQueued = false;
+        this.exitMortar();
+      }
+      return;
+    }
     if (this.aim.active) {
-      this.yaw -= this.aim.x * 2.5 * dt;
-      this.pitch -= this.aim.y * 1.7 * dt;
+      const assist = this.touchMode ? this.aimAssist() : null;
+      const slow = (assist ? 1 - 0.55 * assist.weight : 1) * this.zoomScale();
+      this.yaw -= this.aim.x * 2.5 * dt * slow;
+      this.pitch -= this.aim.y * 1.7 * dt * slow;
+      if (assist) {
+        // Light magnetism: ease the crosshair toward the target, never snap.
+        const pull = Math.min(1, 2.4 * dt) * assist.weight * 0.6;
+        this.yaw += assist.yawErr * pull;
+        this.pitch += assist.pitchErr * pull;
+      }
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     }
     const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch;
@@ -1688,6 +1950,7 @@ export class Game {
     }
     const moveLen = Math.hypot(ix, iz);
     this.sprinting = sprint && moveLen > 0.15 && !this.ladder && !this.mantle;
+    this.footsteps(dt, moveLen > 0.15);
     if (this.mannedTurret) {
       this.holdTurretSeat();
       if (this.time - this.lastHurt > 3.2 && this.player.hp < this.player.maxHp) {
@@ -1751,19 +2014,22 @@ export class Game {
     if (state) state.mag -= 1;
     else actor.mag -= 1;
     actor.shotsFired += 1;
+    actor.protectUntil = 0; // firing ends spawn protection
     actor.model.flash.visible = true;
     actor.flash = 0.05;
     if (fromPlayer) this.viewFlash = 0.07;
-    this.audio.gun(def.id);
+    const hearing = fromPlayer ? 1 : Math.max(0, 1 - Math.hypot(actor.x - this.player.x, actor.z - this.player.z) / 70);
+    this.audio.gun(def.id, fromPlayer ? 1 : hearing * hearing);
 
     const origin = this.muzzle(actor, fromPlayer);
-    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
+    const tight = fromPlayer ? 1 - 0.55 * this.adsT : 1;
+    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
     if (def.projectile) {
       this.spawnRocket(origin, dir, actor.faction, fromPlayer, actor.id);
       return;
     }
     for (let i = 0; i < def.pellets; i++) {
-      const shot = i === 0 ? dir : this.aimDir(actor, fromPlayer, def.spread);
+      const shot = i === 0 ? dir : this.aimDir(actor, fromPlayer, def.spread * tight);
       const dmg = fromPlayer ? def.damage : def.damage * (actor.kind === "commander" ? 0.62 : 0.38);
       this.hitscan(actor, origin, shot, dmg, def.range, fromPlayer);
     }
@@ -1859,19 +2125,25 @@ export class Game {
       }
     }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
-    const visualOrigin = fromPlayer && this.firstPerson ? this.viewMuzzle() : origin;
+    const visualOrigin = fromPlayer && (this.firstPerson || this.adsT > 0.35) ? this.viewMuzzle() : origin;
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
     if (hitActor) {
-      const falloff = defFalloff(best, range);
+      const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
+      const falloff = defFalloff(best, range) * (headshot ? HEADSHOT_MULT : 1);
       this.pendingBlow = { weapon: actor.weapon, damage: damage * falloff };
+      this.headshotFlag = headshot;
       hitActor.lastHitBy = actor.id;
       hitActor.lastHitFaction = actor.faction;
       actor.damageDealt += damage * falloff;
       this.damage(hitActor, damage * falloff, fromPlayer);
       this.pendingBlow = null;
+      this.headshotFlag = false;
       if (fromPlayer) {
         this.hitTimer = 0.12;
-        this.audio.hit();
+        if (headshot) {
+          this.headTimer = 0.28;
+          this.audio.headshot();
+        } else this.audio.hit();
       }
     } else if (hitTurret) {
       this.damageTurret(hitTurret, damage * defFalloff(best, range), fromPlayer);
@@ -1965,6 +2237,11 @@ export class Game {
 
   private damage(target: Actor, amount: number, fromPlayer: boolean): void {
     if (!target.alive || amount <= 0) return;
+    if (target.protectUntil > this.time) {
+      // Spawn protection: nothing lethal gets through.
+      amount = Math.min(amount, Math.max(0, target.shield + target.hp - 1));
+      if (amount <= 0) return;
+    }
     let left = amount;
     if (target.shield > 0) {
       const used = Math.min(target.shield, left);
@@ -1990,11 +2267,279 @@ export class Game {
       this.hurtTimer = 0.2;
       this.lastHurt = this.time;
       this.audio.hurt();
+      this.addDamageArc(target.lastHitBy);
     }
     if (target.hp <= 0) this.kill(target, fromPlayer);
   }
 
+  private addDamageArc(attackerId: number): void {
+    const attacker = attackerId ? this.actorById(attackerId) : null;
+    if (!attacker || attacker.id === this.player.id || attacker.faction === this.player.faction) return;
+    const angle = Math.atan2(attacker.x - this.player.x, attacker.z - this.player.z) - this.yaw;
+    const near = this.arcs.find((a) => Math.abs(Math.atan2(Math.sin(a.angle - angle), Math.cos(a.angle - angle))) < 0.35);
+    if (near) {
+      near.angle = angle;
+      near.born = this.time;
+    } else {
+      this.arcs.push({ angle, born: this.time });
+      if (this.arcs.length > 8) this.arcs.shift();
+    }
+  }
+
+  private actorName(actor: Actor): string {
+    if (actor.kind === "player") return "You";
+    const side = actor.faction === "blue" ? "Blue" : "Red";
+    return actor.kind === "commander" ? `${side} Cmdr` : `${side} Bot`;
+  }
+
+  private feedWeapon(weapon: string): string {
+    if (weapon === "rocket") return "Rocket";
+    if (weapon === "car") return "Car";
+    if (weapon === "propane" || weapon === "propane-large") return "Propane";
+    return this.killWeaponLabel(weapon).split(" ").pop() ?? weapon;
+  }
+
+  private pushFeed(killer: Actor | null, victim: Actor, weapon: string, head: boolean): void {
+    const who = killer && killer.id !== victim.id ? this.actorName(killer) : killer ? "Self" : "Blast";
+    const text = `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
+    this.feed.push({ text, killer: killer ? killer.faction : "none", victim: victim.faction, born: this.time });
+    if (this.feed.length > FEED_MAX) this.feed.shift();
+  }
+
+  private alertBanner(text: string): void {
+    const el = $("alert-banner");
+    el.textContent = text;
+    el.classList.remove("hidden");
+    this.alertTimer = 2.8;
+  }
+
+  private addStreak(): void {
+    if (this.spectator()) return;
+    this.streak += 1;
+    if (this.streak === STREAK_UAV) {
+      this.uavReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_UAV} STREAK — UAV READY (Q)`);
+    } else if (this.streak === STREAK_DROP) {
+      this.dropReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_DROP} STREAK — SUPPLY DROP READY (Q)`);
+    }
+  }
+
+  private loseStreak(): void {
+    this.streak = 0;
+    this.uavReady = false;
+    this.dropReady = false;
+    this.uavUntil = 0;
+  }
+
+  useStreak(): void {
+    if (!this.player?.alive || this.spectator()) return;
+    if (this.uavReady) {
+      this.uavReady = false;
+      this.uavUntil = this.time + UAV_SECONDS;
+      this.audio.uavPing();
+      this.alertBanner(`UAV SWEEP — ENEMIES REVEALED ${UAV_SECONDS}s`);
+    } else if (this.dropReady) {
+      this.dropReady = false;
+      const p = this.player;
+      p.maxShield = Math.max(p.maxShield, 60);
+      p.shield = p.maxShield;
+      p.hp = p.maxHp;
+      for (const w of this.weapons) {
+        w.mag = WEAPONS[w.id].mag;
+        w.reserve = WEAPONS[w.id].maxReserve;
+      }
+      this.grenadeCount = NADE_CAP;
+      this.audio.pickup("shield");
+      this.alertBanner("SUPPLY DROP — SHIELD + AMMO BOOST");
+    }
+  }
+
+  /** Issue (or release, when repeated) a squad order to friendly bots near the player. */
+  squadCommand(order: SquadOrder): void {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return;
+    if (this.squadOrder === order && this.squadIds.size) {
+      this.releaseSquad("Squad released");
+      return;
+    }
+    const mine = this.bots.filter((b) => b.alive && this.squadIds.has(b.id));
+    const near = this.bots
+      .filter((b) => b.alive && b.faction === this.player.faction && !this.squadIds.has(b.id))
+      .map((b) => ({ b, d: Math.hypot(b.x - this.player.x, b.z - this.player.z) }))
+      .filter((e) => e.d <= SQUAD_RANGE)
+      .sort((a, b) => a.d - b.d)
+      .map((e) => e.b);
+    const squad = [...mine, ...near].slice(0, SQUAD_MAX);
+    if (!squad.length) {
+      this.announce("No friendly bots within 25m.");
+      return;
+    }
+    this.squadIds = new Set(squad.map((b) => b.id));
+    this.squadOrder = order;
+    if (order === "hold") this.squadPoint = { x: this.player.x, z: this.player.z };
+    else if (order === "attack") this.squadPoint = this.attackPoint();
+    for (const bot of squad) {
+      if (bot.turretId) this.vacateTurret(bot);
+      bot.holding = false;
+      bot.holdBase = null;
+      this.clearCombat(bot);
+      this.nav.delete(bot.id);
+    }
+    this.audio.ui();
+    this.announce(`Squad: ${SQUAD_LABEL[order]} (${squad.length} bot${squad.length > 1 ? "s" : ""})`);
+  }
+
+  private releaseSquad(message = ""): void {
+    if (!this.squadIds.size && !this.squadOrder) return;
+    this.squadIds.clear();
+    this.squadOrder = null;
+    if (message) this.announce(message);
+  }
+
+  /** Attack target: enemy near the crosshair, else the nearest base the enemy still holds. */
+  private attackPoint(): { x: number; z: number } {
+    const p = this.player;
+    let best: Actor | null = null;
+    let bestD = 70;
+    for (const o of this.living()) {
+      if (o.faction === p.faction) continue;
+      const dx = o.x - p.x;
+      const dz = o.z - p.z;
+      const err = Math.atan2(Math.sin(Math.atan2(dx, dz) - this.yaw), Math.cos(Math.atan2(dx, dz) - this.yaw));
+      const d = Math.hypot(dx, dz);
+      if (Math.abs(err) < 0.45 && d < bestD) {
+        best = o;
+        bestD = d;
+      }
+    }
+    if (best) return { x: best.x, z: best.z };
+    return this.nearestEnemyBase(p.x, p.z, p.faction) ?? { x: p.x + Math.sin(this.yaw) * 20, z: p.z + Math.cos(this.yaw) * 20 };
+  }
+
+  private nearestEnemyBase(x: number, z: number, faction: "blue" | "red"): { x: number; z: number } | null {
+    let best: BaseState | null = null;
+    let bestD = Infinity;
+    for (const base of this.bases) {
+      if (base.owner === faction) continue;
+      const d = Math.hypot(base.def.x - x, base.def.z - z);
+      if (d < bestD) {
+        best = base;
+        bestD = d;
+      }
+    }
+    return best ? { x: best.def.x, z: best.def.z } : null;
+  }
+
+  private squadGoal(bot: Actor, order: SquadOrder, enemy: Actor | null, enemyDist: number): { x: number; z: number } {
+    const a = bot.id * 2.399;
+    const p = this.player;
+    if (order === "hold") {
+      return { x: this.squadPoint.x + Math.cos(a) * 2.2, z: this.squadPoint.z + Math.sin(a) * 2.2 };
+    }
+    if (order === "follow") {
+      if (Math.hypot(p.x - bot.x, p.z - bot.z) < 4.5) return { x: bot.x, z: bot.z };
+      return { x: p.x + Math.cos(a) * 2.4, z: p.z + Math.sin(a) * 2.4 };
+    }
+    if (enemy && enemyDist < 20 && !this.pathBlocked(bot.x, bot.z, enemy.x, enemy.z, bot.y + 0.95)) {
+      return { x: enemy.x + bot.strafe * 2.2, z: enemy.z };
+    }
+    if (Math.hypot(this.squadPoint.x - bot.x, this.squadPoint.z - bot.z) < 5) {
+      const next = this.nearestEnemyBase(bot.x, bot.z, bot.faction);
+      if (next) this.squadPoint = next;
+    }
+    return { x: this.squadPoint.x + Math.cos(a) * 1.5, z: this.squadPoint.z + Math.sin(a) * 1.5 };
+  }
+
+  private updateSquad(): void {
+    if (!this.squadIds.size) return;
+    for (const id of [...this.squadIds]) {
+      const bot = this.bots.find((b) => b.id === id);
+      if (!bot || !bot.alive) this.squadIds.delete(id);
+    }
+    if (!this.squadIds.size) this.squadOrder = null;
+  }
+
+  /** Touch aim assist: how strongly to slow and pull toward an enemy near the crosshair. */
+  private aimAssist(): { weight: number; yawErr: number; pitchErr: number } | null {
+    const p = this.player;
+    const eyeY = p.y + (this.crouch ? 1.15 : 1.62);
+    let best: { weight: number; yawErr: number; pitchErr: number; foe: Actor } | null = null;
+    for (const o of this.living()) {
+      if (o.faction === p.faction) continue;
+      const dx = o.x - p.x;
+      const dz = o.z - p.z;
+      const h = Math.hypot(dx, dz);
+      if (h < 1.5 || h > 55) continue;
+      const rawYaw = Math.atan2(dx, dz) - this.yaw;
+      const yawErr = Math.atan2(Math.sin(rawYaw), Math.cos(rawYaw));
+      const pitchErr = Math.atan2(o.y + (o.crouch ? 0.8 : 1.2) - eyeY, h) - this.pitch;
+      const cone = ASSIST_CONE + 0.9 / h;
+      const err = Math.hypot(yawErr, pitchErr);
+      if (err > cone) continue;
+      const t = 1 - err / cone;
+      const weight = t * t * (3 - 2 * t);
+      if (!best || weight > best.weight) best = { weight, yawErr, pitchErr, foe: o };
+    }
+    if (!best || !this.hasLos(p, best.foe)) return null;
+    return best;
+  }
+
+  private footsteps(dt: number, moving: boolean): void {
+    if (!moving || !this.grounded || this.ladder || this.mantle || this.mannedTurret) {
+      this.stepClock = 0;
+      return;
+    }
+    this.stepClock += dt;
+    const gap = this.sprinting ? 0.27 : this.crouch ? 0.6 : 0.42;
+    if (this.stepClock >= gap) {
+      this.stepClock = 0;
+      this.audio.footstep(this.sprinting, this.crouch);
+    }
+  }
+
+  private protect(actor: Actor): void {
+    actor.protectUntil = this.time + SPAWN_PROTECT;
+  }
+
+  private updateProtection(): void {
+    for (const a of [this.player, this.commander, ...this.extraCommanders]) {
+      if (!a?.bubble) continue;
+      const on = a.alive && a.protectUntil > this.time && !(a === this.player && this.firstPerson);
+      a.bubble.visible = on;
+      if (on) {
+        const left = a.protectUntil - this.time;
+        const mat = a.bubble.material as THREE.MeshBasicMaterial;
+        mat.opacity = (0.16 + 0.1 * Math.sin(this.time * 14)) * Math.min(1, left * 2);
+      }
+    }
+  }
+
+  private shakeFrom(x: number, y: number, z: number, radius: number): void {
+    const d = Math.hypot(this.player.x - x, this.player.y + 1.2 - y, this.player.z - z);
+    const amp = Math.max(0, 1 - d / 42) * Math.min(1.3, 0.45 + radius * 0.14);
+    this.shake = Math.min(1.4, Math.max(this.shake, amp));
+  }
+
+  /** Hook for incoming indirect fire (e.g. mortars): whistle fades in with proximity, lasting `eta` seconds. */
+  incomingShell(x: number, z: number, eta: number): void {
+    if (!this.player) return;
+    const d = Math.hypot(this.player.x - x, this.player.z - z);
+    this.audio.mortarWhistle(eta, Math.max(0.25, 1 - d / 90));
+  }
+
   private kill(target: Actor, fromPlayer: boolean): void {
+    const feedKiller = target.lastHitBy ? this.actorById(target.lastHitBy) : null;
+    this.pushFeed(feedKiller, target, this.pendingBlow?.weapon ?? feedKiller?.weapon ?? "impact", this.headshotFlag);
+    if (target.kind === "player") {
+      this.releaseSquad();
+      this.loseStreak();
+      this.ads = false;
+    } else if (fromPlayer || target.lastHitByPlayer) {
+      this.audio.killConfirm();
+      if (target.kind === "commander" && !this.spectator()) this.addStreak();
+    }
     target.alive = false;
     target.hp = 0;
     target.model.root.visible = false;
@@ -2094,6 +2639,7 @@ export class Game {
     this.grounded = true;
     this.ladder = null;
     this.mantle = null;
+    this.grantSpawnChute();
     this.exitTurret();
     this.spawnChoice = null;
     this.spawnPickerKey = "";
@@ -2112,6 +2658,7 @@ export class Game {
       this.slot = 0;
     }
     this.place(this.player);
+    this.protect(this.player);
     this.log("respawn", `${ai ? "Blue commander" : "You"} redeployed at ${base.def.name}${base.contested ? " (contested)" : ""}.`);
     if (!ai) this.announce(`Redeployed at ${base.def.name}.`);
   }
@@ -2137,6 +2684,7 @@ export class Game {
     this.commander.nadeReadyAt = 0;
     this.commander.evadeUntil = 0;
     this.place(this.commander);
+    this.protect(this.commander);
     if (this.aiDuel || this.aiMatch) this.duel.red.respawns += 1;
     this.log("respawn", `Red commander redeployed at ${base.def.name}${base.contested ? " (contested)" : ""}.`);
   }
@@ -3013,7 +3561,8 @@ export class Game {
     bot.aimX = null;
     bot.aimY = null;
     bot.aimZ = null;
-    const objective = this.botObjective(bot);
+    const squad = this.squadOrder && this.squadIds.has(bot.id) ? this.squadOrder : null;
+    const objective = squad ? null : this.botObjective(bot);
     const arrived = Boolean(objective && this.insideBaseZone(bot.x, bot.z, objective));
     if (objective && arrived && objective.owner !== bot.faction) {
       if (!bot.holding || bot.holdBase !== objective.def.id) {
@@ -3032,11 +3581,11 @@ export class Game {
 
     bot.nadeThink -= dt;
     if (this.driveNadeEvade(bot, dt, false)) return;
-    if (bot.turretId && this.updateBotTurretDuty(bot, dt)) return;
-    if (this.defendThreatenedBase(bot)) this.clearCombat(bot);
-    const defendBase = this.botTurretBase(bot);
+    if (!squad && bot.turretId && this.updateBotTurretDuty(bot, dt)) return;
+    if (!squad && this.defendThreatenedBase(bot)) this.clearCombat(bot);
+    const defendBase = squad ? null : this.botTurretBase(bot);
     if (defendBase && this.updateBotTurretDuty(bot, dt)) return;
-    const spotted = this.defendThreatenedBase(bot) || (this.time < bot.resumeUntil && this.time - bot.lastHurtAt > 1.4) ? null : this.scanThreat(bot);
+    const spotted = (!squad && this.defendThreatenedBase(bot)) || (this.time < bot.resumeUntil && this.time - bot.lastHurtAt > 1.4) ? null : this.scanThreat(bot);
     if (spotted && this.fightFromCover(bot, spotted, dt, false)) {
       this.tryAiGrenade(bot);
       return;
@@ -3045,7 +3594,7 @@ export class Game {
       bot.yaw = Math.atan2(spotted.x - bot.x, spotted.z - bot.z);
       if (Math.hypot(spotted.x - bot.x, spotted.z - bot.z) < WEAPONS[bot.weapon].range) this.tryFire(bot, bot.weapon, false);
     }
-    if (this.updateBotTurretDuty(bot, dt)) return;
+    if (!squad && this.updateBotTurretDuty(bot, dt)) return;
 
     const enemy = this.bestTarget(bot);
     const enemyDist = enemy ? Math.hypot(enemy.x - bot.x, enemy.z - bot.z) : Infinity;
@@ -3055,7 +3604,11 @@ export class Game {
       bot.strafe *= -1;
       let gx = bot.x;
       let gz = bot.z;
-      if (bot.holding && objective) {
+      if (squad) {
+        const g = this.squadGoal(bot, squad, enemy, enemyDist);
+        gx = g.x;
+        gz = g.z;
+      } else if (bot.holding && objective) {
         const foeNear = enemy && enemyDist < 18 && this.insideBaseZone(enemy.x, enemy.z, objective, 3.5);
         if (foeNear && enemy) {
           gx = enemy.x + bot.strafe * 1.6;
@@ -3082,7 +3635,7 @@ export class Game {
         gx = objective.def.x;
         gz = objective.def.z;
       }
-      if (bot.nades <= 0 && !bot.holding && enemyDist > 22) {
+      if (!squad && bot.nades <= 0 && !bot.holding && enemyDist > 22) {
         const crate = this.nearestNadeCrate(bot, 16);
         if (crate) {
           gx = crate.def.x;
@@ -3246,39 +3799,8 @@ export class Game {
     return false;
   }
 
-  private overpassDetour(x: number, z: number, gx: number, gz: number): { x: number; z: number } | null {
-    if (this.city.groundHeight(x, z) > 1.2) return null;
-    const inBand = (zz: number) => zz > OVERPASS_Z0 - 0.6 && zz < OVERPASS_Z1 + 0.6;
-    const crosses = (z < OVERPASS_Z0 - 0.6 && gz > OVERPASS_Z1 + 0.6) || (z > OVERPASS_Z1 + 0.6 && gz < OVERPASS_Z0 - 0.6) || (inBand(z) && !inBand(gz)) || (inBand(gz) && Math.abs(gx) < 22);
-    if (!crosses) return null;
-    const endX = x < 8 ? -10.5 : 26;
-    const southZ = 24.6;
-    const northZ = 40.2;
-    const exitZ = gz >= 32.4 ? northZ : southZ;
-    if (Math.abs(x - endX) > 1.8) return { x: endX, z: z >= 32.4 ? northZ : southZ };
-    if (Math.abs(z - exitZ) > 1.5) return { x: endX, z: exitZ };
-    return null;
-  }
-
   private elevated(x: number, z: number): boolean {
     return this.city.groundHeight(x, z) > 1.2;
-  }
-
-  private rampChoice(x: number, z: number, gx: number, gz: number): "west" | "east" {
-    const exitZ = gz >= 32.4 ? 40.2 : 24.6;
-    const west = Math.hypot(-9 - x, 32.4 - z) + Math.hypot(gx + 9, gz - exitZ) + Math.abs(exitZ - 32.4);
-    const east = Math.hypot(25 - x, 32.4 - z) + Math.hypot(gx - 25, gz - exitZ) + Math.abs(exitZ - 32.4);
-    return west <= east ? "west" : "east";
-  }
-
-  private rampSteps(side: "west" | "east", towardZ: number, leaving: boolean): Array<{ x: number; z: number }> {
-    const streetX = side === "west" ? -9 : 25;
-    const rampX = side === "west" ? -5 : 21;
-    const exitZ = towardZ >= 32.4 ? 40.2 : 24.6;
-    const street = { x: streetX, z: exitZ };
-    const foot = { x: streetX, z: 32.4 };
-    const ramp = { x: rampX, z: 32.4 };
-    return leaving ? [ramp, foot, street] : [street, foot, ramp];
   }
 
   private towerAt(x: number, z: number, y: number): FortAnchor["corners"][number] | null {
@@ -3469,21 +3991,6 @@ export class Game {
     if (here && here !== dest) {
       const gate = this.pickGate(here, actor.x, actor.z, gx, gz, true, eye, hereHigh, actor.id);
       steps.push({ x: gate.ix, z: gate.iz }, { x: gate.x, z: gate.z }, { x: gate.ox, z: gate.oz });
-    }
-    const goalHigh = this.elevated(gx, gz) || dest?.baseId === "overpass";
-    if (goalHigh && !hereHigh) {
-      const ramp = this.rampSteps(this.rampChoice(actor.x, actor.z, gx, gz), actor.z, false);
-      this.appendRoute(steps, ramp[0].x, ramp[0].z, 0.95);
-      steps.push(...ramp);
-    } else if (hereHigh && !goalHigh) {
-      const ramp = this.rampSteps(this.rampChoice(actor.x, actor.z, gx, gz), gz, true);
-      this.appendRoute(steps, ramp[0].x, ramp[0].z, eye);
-      steps.push(...ramp);
-    } else if (!hereHigh) {
-      const detour = this.overpassDetour(actor.x, actor.z, gx, gz);
-      if (detour) {
-        this.appendRoute(steps, detour.x, detour.z, 0.95);
-      }
     }
     const cursor = steps[steps.length - 1] ?? { x: actor.x, z: actor.z };
     if (dest && here !== dest) {
@@ -3681,6 +4188,7 @@ export class Game {
   }
 
   private commanderRoute(actor: Actor): { x: number; z: number } {
+    this.redirectElevatedGoal(actor);
     const approach = this.fortApproach(actor);
     if (approach) return approach;
     const navNow = this.nav.get(actor.id);
@@ -3762,8 +4270,143 @@ export class Game {
     this.progress.set(actor.id, { x: actor.x, z: actor.z, t: this.time });
   }
 
+  /** Ground actors heading for a crane-top base route to its ladder foot first (AI ladder use). */
+  private redirectElevatedGoal(actor: Actor): void {
+    if (!this.city.craneRoutes.length || actor.y > 2 || this.aiTravel.busy(actor.id)) return;
+    for (const route of this.city.craneRoutes) {
+      const base = this.bases.find((b) => b.def.id === route.baseId);
+      if (!base || base.owner === actor.faction) continue;
+      if (Math.hypot(actor.goalX - base.def.x, actor.goalZ - base.def.z) < base.def.radius + 2.5) {
+        actor.goalX = route.approachX;
+        actor.goalZ = route.approachZ;
+        this.ladderIntent.set(actor.id, { baseId: route.baseId, t: this.time });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Scripted traversals for bots and commanders: ladders up cranes, ziplines between cranes, parachute drops
+   * to the ship, dock and yard. Returns true while the actor is under traversal control.
+   */
+  private driveTraversal(actor: Actor, dt: number): boolean {
+    if (this.inTravelSteer || (!this.city.craneRoutes.length && !this.city.dropPoints.length)) return false;
+    const pose = this.aiTravel.advance(actor.id, dt);
+    if (pose) {
+      actor.x = pose.x;
+      actor.y = pose.y;
+      actor.z = pose.z;
+      if (pose.done) {
+        this.aiTravel.hold(actor.id, this.time + (pose.kind === "ladder" ? 0.5 : 2.2));
+        this.aiWalk.delete(actor.id);
+        if (pose.kind === "zip") this.aiHops.set(actor.id, (this.aiHops.get(actor.id) ?? 0) + 1);
+        else if (pose.kind === "chute") this.aiHops.set(actor.id, 0);
+      }
+      this.place(actor);
+      return true;
+    }
+    if (!this.aiTravel.ready(actor.id, this.time)) return false;
+
+    if (actor.y > 6) {
+      // Attackers on a crane they do not own stay to capture it.
+      const crane = this.bases.find((b) => (b.def.y ?? 0) > 6 && Math.hypot(actor.x - b.def.x, actor.z - b.def.z) < b.def.radius + 1.5);
+      if (crane && crane.owner !== actor.faction) return false;
+      let walk = this.aiWalk.get(actor.id);
+      if (!walk) {
+        walk = this.chooseDeckExit(actor) ?? undefined;
+        if (!walk) return false;
+        this.aiWalk.set(actor.id, walk);
+      }
+      if (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6) {
+        this.launchFromDeck(actor, walk);
+        return this.aiTravel.busy(actor.id);
+      }
+      const goalX = actor.goalX;
+      const goalZ = actor.goalZ;
+      actor.goalX = walk.x;
+      actor.goalZ = walk.z;
+      this.inTravelSteer = true;
+      this.steer(actor, dt, 1.15);
+      this.inTravelSteer = false;
+      actor.goalX = goalX;
+      actor.goalZ = goalZ;
+      return true;
+    }
+
+    const intent = this.ladderIntent.get(actor.id);
+    if (actor.y < 2 && intent && this.time - intent.t < 0.8) {
+      const route = this.city.craneRoutes.find((r) => r.baseId === intent.baseId);
+      if (route && Math.hypot(actor.x - route.approachX, actor.z - route.approachZ) < 1.6) {
+        this.aiTravel.startLadder(actor.id, [{ x: actor.x, y: actor.y, z: actor.z }, ...route.path]);
+        this.ladderIntent.delete(actor.id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number } | null {
+    const hops = this.aiHops.get(actor.id) ?? 0;
+    const roll = (actor.id * 37 + Math.floor(this.time / 3)) % 100;
+    let station: ZipStation | null = null;
+    let stationD = 18;
+    for (const st of this.city.zipStations) {
+      if (Math.abs(st.y - actor.y) > 1.5) continue;
+      const d = Math.hypot(st.x - actor.x, st.z - actor.z);
+      if (d < stationD) {
+        stationD = d;
+        station = st;
+      }
+    }
+    if (station && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    let best = -1;
+    let bestD = 40;
+    this.city.dropPoints.forEach((dp, i) => {
+      if (Math.abs(dp.y - actor.y) > 1.5) return;
+      const d = Math.hypot(dp.x - actor.x, dp.z - actor.z);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    if (best < 0) return null;
+    const dp = this.city.dropPoints[best];
+    return { x: dp.x, z: dp.z, t: this.time, kind: "chute", dp: best };
+  }
+
+  private launchFromDeck(actor: Actor, walk: { kind: "zip" | "chute"; station?: ZipStation; dp?: number }): void {
+    if (walk.kind === "zip" && walk.station) {
+      const zip = this.city.zips.find((z) => z.id === walk.station!.zipId);
+      const dest = this.city.zipStations.find((s) => s.zipId === walk.station!.zipId && s.end !== walk.station!.end);
+      if (zip && dest) {
+        const fromA = walk.station.end === "a";
+        const start = { x: fromA ? zip.ax : zip.bx, y: (fromA ? zip.ay : zip.by) - 1.7, z: fromA ? zip.az : zip.bz };
+        const end = { x: fromA ? zip.bx : zip.ax, y: (fromA ? zip.by : zip.ay) - 1.7, z: fromA ? zip.bz : zip.az };
+        this.aiTravel.startZip(actor.id, [{ x: actor.x, y: actor.y, z: actor.z }, start, end, { x: dest.x, y: dest.y, z: dest.z }]);
+        return;
+      }
+    }
+    const dp = walk.dp !== undefined ? this.city.dropPoints[walk.dp] : null;
+    if (!dp) {
+      this.aiWalk.delete(actor.id);
+      return;
+    }
+    // Aim for the landing nearest a base the actor's side does not hold, alternating between actors.
+    const hostile = this.bases.filter((b) => b.owner !== actor.faction);
+    const ranked = dp.landings
+      .map((l) => ({ l, d: Math.min(...hostile.map((b) => Math.hypot(b.def.x - l.x, b.def.z - l.z)), 999) }))
+      .sort((a, b) => a.d - b.d);
+    const pick = ranked[actor.id % 5 === 0 && ranked.length > 1 ? 1 : 0].l;
+    const jitterX = ((actor.id * 13) % 7) - 3;
+    const jitterZ = ((actor.id * 29) % 7) - 3;
+    const lx = pick.x + jitterX * 0.5;
+    const lz = pick.z + jitterZ * 0.5;
+    this.aiTravel.startChute(actor.id, { x: actor.x, y: actor.y, z: actor.z }, { x: lx, y: this.city.groundHeight(lx, lz), z: lz });
+  }
+
   private steer(actor: Actor, dt: number, scale: number): void {
     if (this.aiFrozen && actor.kind !== "player") return;
+    if (actor.kind !== "player" && this.driveTraversal(actor, dt)) return;
     const dx = actor.goalX - actor.x;
     const dz = actor.goalZ - actor.z;
     const dist = Math.hypot(dx, dz);
@@ -3895,7 +4538,7 @@ export class Game {
     let bestD = 0.85;
     for (const ladder of this.city.ladders) {
       const d = Math.hypot(this.player.x - ladder.x, this.player.z - ladder.z);
-      if (d < bestD && this.player.y < ladder.top + 0.4) {
+      if (d < bestD && this.player.y < ladder.top + 0.4 && this.player.y > ladder.bottom - 0.7) {
         bestD = d;
         best = ladder;
       }
@@ -3908,6 +4551,18 @@ export class Game {
     const climb = this.climbQueued;
     this.jumpQueued = false;
     this.climbQueued = false;
+
+    if (this.zipRide) {
+      if (jump) {
+        // Let go of the handle: fall (the parachute opens after a story).
+        this.zipRide = null;
+        this.grounded = false;
+        this.vy = 0;
+        this.peakY = this.player.y;
+      } else if (this.updateZipRide(dt)) {
+        return;
+      }
+    }
 
     if (this.mantle) {
       this.mantle.t += dt / 0.32;
@@ -3946,7 +4601,7 @@ export class Game {
           this.ladder = null;
           this.grounded = true;
         } else if (this.player.y <= this.ladder.bottom + 0.02 && climbInput < -0.1) {
-          this.player.y = this.supportHeight(this.player.x, this.player.z, 0.2);
+          this.player.y = this.supportHeight(this.player.x, this.player.z, this.ladder.bottom + 0.2);
           this.ladder = null;
           this.grounded = true;
         } else {
@@ -3993,7 +4648,19 @@ export class Game {
       this.jumpPeak = 0;
     }
 
-    const speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    // Parachute: auto-deploys after falling further than one story; glide forward along the camera heading.
+    if (this.grounded) this.peakY = this.player.y;
+    else this.peakY = Math.max(this.peakY, this.player.y);
+    if (!this.chuteOpen && this.chuteEquipped && !this.grounded && this.vy < 0 && this.peakY - this.player.y > ONE_STORY_HEIGHT) {
+      this.openChute();
+    }
+    if (this.chuteOpen && (jump || this.grounded)) this.closeChute();
+    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    if (this.chuteOpen) {
+      speed = glideSpeed(-iz);
+      ix *= 0.6;
+      iz = -1;
+    }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
     const mx = (ix * cos - iz * sin) * speed * dt;
@@ -4004,7 +4671,12 @@ export class Game {
     const sdt = dt / steps;
     for (let i = 0; i < steps; i++) {
       if (!this.grounded) {
-        this.vy -= GRAVITY * sdt;
+        if (this.chuteOpen) {
+          // Smooth controlled descent: ease the fall speed toward a steady sink rate.
+          this.vy += (-CHUTE_FALL - this.vy) * Math.min(1, 4.5 * sdt);
+        } else {
+          this.vy -= GRAVITY * sdt;
+        }
         this.player.y += this.vy * sdt;
       }
       const support = this.supportHeight(this.player.x, this.player.z, this.player.y);
@@ -4029,7 +4701,103 @@ export class Game {
       this.vy = 0;
       this.grounded = true;
     }
+    if (this.chuteOpen && this.grounded) this.closeChute();
+    if (this.chuteMesh) {
+      this.chuteMesh.position.set(this.player.x, this.player.y, this.player.z);
+      this.chuteMesh.rotation.y = this.yaw;
+      this.chuteMesh.visible = !this.firstPerson;
+    }
     this.place(this.player);
+  }
+
+  /** Spawning on a crane top comes with a parachute; any other spawn clears it. Also resets zipline state. */
+  /** Match start position: beside the HQ. The residential map starts just outside the HQ fort. */
+  private spawnAtHome(kind: "player" | "commander", faction: "blue" | "red", dx: number, hp: number, shield: number): Actor {
+    if (this.mapId === "residential") return this.spawnActor(kind, faction, dx, faction === "blue" ? -43.4 : 43.4, hp, shield);
+    const hq = this.city.bases.find((b) => b.home === faction);
+    return this.spawnActor(kind, faction, (hq?.x ?? 0) + dx * 0.6, hq?.z ?? 0, hp, shield);
+  }
+
+  private grantSpawnChute(): void {
+    this.closeChute();
+    this.zipRide = null;
+    this.chuteEquipped = this.city.chuteStations.length > 0 && this.player.y > 6;
+    this.peakY = this.player.y;
+  }
+
+  private openChute(): void {
+    this.chuteOpen = true;
+    this.chuteMesh = makeCanopy(0xd8742a);
+    this.scene.add(this.chuteMesh);
+    this.audio.ui();
+    this.floater("PARACHUTE DEPLOYED");
+  }
+
+  private closeChute(): void {
+    this.chuteOpen = false;
+    if (this.chuteMesh) this.scene.remove(this.chuteMesh);
+    this.chuteMesh = null;
+  }
+
+  private zipStationNear(): ZipStation | null {
+    if (!this.player?.alive) return null;
+    let best: ZipStation | null = null;
+    let bestD = 1.9;
+    for (const station of this.city.zipStations) {
+      if (Math.abs(this.player.y - station.y) > 1.2) continue;
+      const d = Math.hypot(station.x - this.player.x, station.z - this.player.z);
+      if (d < bestD) {
+        bestD = d;
+        best = station;
+      }
+    }
+    return best;
+  }
+
+  private chuteStationNear(): boolean {
+    if (!this.player?.alive) return false;
+    return this.city.chuteStations.some((c) => Math.abs(this.player.y - c.y) < 1.2 && Math.hypot(c.x - this.player.x, c.z - this.player.z) < 1.9);
+  }
+
+  private startZip(station: ZipStation): void {
+    const index = this.city.zips.findIndex((z) => z.id === station.zipId);
+    if (index < 0) return;
+    const zip = this.city.zips[index];
+    const length = Math.hypot(zip.bx - zip.ax, zip.bz - zip.az);
+    this.zipRide = { zip: index, reverse: station.end === "b", t: 0, dur: length / ZIP_SPEED };
+    this.grounded = false;
+    this.vy = 0;
+    this.ladder = null;
+    this.floater("ZIPLINE");
+  }
+
+  /** Rides the cable; jump to let go. Returns true while riding. */
+  private updateZipRide(dt: number): boolean {
+    const ride = this.zipRide;
+    if (!ride) return false;
+    const zip = this.city.zips[ride.zip];
+    ride.t = Math.min(1, ride.t + dt / ride.dur);
+    const u = ride.reverse ? 1 - ride.t : ride.t;
+    // Hang about 1.7 below the cable.
+    this.player.x = zip.ax + (zip.bx - zip.ax) * u;
+    this.player.z = zip.az + (zip.bz - zip.az) * u;
+    this.player.y = zip.ay + (zip.by - zip.ay) * u - 1.7;
+    this.vy = 0;
+    this.grounded = false;
+    this.place(this.player);
+    if (ride.t >= 1) {
+      // Step off onto the destination deck, beside the far zipline station.
+      const dest = this.city.zipStations.find((s) => s.zipId === zip.id && s.end === (ride.reverse ? "a" : "b"));
+      this.zipRide = null;
+      if (dest) {
+        this.player.x = dest.x;
+        this.player.z = dest.z;
+        this.player.y = dest.y;
+      }
+      this.grounded = true;
+      this.peakY = this.player.y;
+    }
+    return true;
   }
 
   private place(actor: Actor): void {
@@ -4066,6 +4834,7 @@ export class Game {
         this.log("contest", `${base.def.name} contested by both commanders.`);
       }
       if (!base.contested) this.contestLogged.delete(base.def.id);
+      this.watchBase(base);
       if (base.locked || base.contested || (!playerIn && !enemyIn)) {
         if (!playerIn && !enemyIn) base.progress = Math.max(0, base.progress - dt * 0.15);
         if (!playerIn && !enemyIn) base.capturing = null;
@@ -4094,7 +4863,16 @@ export class Game {
         base.owner = faction;
         base.progress = 0;
         base.capturing = null;
-        this.audio.capture();
+        if (!this.spectator() && faction === "red" && previous === "blue") {
+          this.audio.baseLost();
+          this.alertBanner(`BASE LOST — ${base.def.name}`);
+        } else {
+          this.audio.capture();
+          if (faction === "blue" && !this.spectator()) {
+            this.alertBanner(`BASE CAPTURED — ${base.def.name}`);
+            this.addStreak();
+          }
+        }
         this.announce(`${faction === "blue" ? "Blue" : "Red"} captured ${base.def.name}`);
         for (const unit of this.commanders()) {
           if (unit.alive && unit.faction === faction && Math.hypot(unit.x - base.def.x, unit.z - base.def.z) <= base.def.radius) unit.captures += 1;
@@ -4122,6 +4900,26 @@ export class Game {
       this.paintBase(base);
       this.tickSpawn(base, dt);
     }
+  }
+
+  /** Alert when a friendly base becomes contested or comes under attack. */
+  private watchBase(base: BaseState): void {
+    const prev = this.baseWatch.get(base.def.id) ?? { contested: false, attacked: false };
+    const mine = base.owner === "blue";
+    const contested = mine && base.contested;
+    const attacked = mine && !base.contested && base.capturing === "red";
+    if (!this.spectator()) {
+      if (contested && !prev.contested) {
+        this.audio.alarm();
+        this.alertBanner(`CONTESTED — ${base.def.name}`);
+      } else if (attacked && !prev.attacked) {
+        this.audio.alarm();
+        this.alertBanner(`UNDER ATTACK — ${base.def.name}`);
+      }
+    }
+    prev.contested = contested;
+    prev.attacked = attacked;
+    this.baseWatch.set(base.def.id, prev);
   }
 
   private tickSpawn(base: BaseState, dt: number): void {
@@ -4209,6 +5007,165 @@ export class Game {
     (turret.model.smoke.material as THREE.MeshBasicMaterial).opacity = turret.disabled > 0 ? 0.42 : 0;
     if (turret.disabled > 0) turret.model.head.rotation.x = 0.55;
     else if (!turret.manned) turret.model.head.rotation.x = 0;
+  }
+
+  // ---- Manned mortar pits (player only; no bot or AI-commander code path references `mortars`) ----
+
+  private mortarRange(): number {
+    return mortarMaxRange(this.city.half);
+  }
+
+  private nearbyMortar(): MortarState | null {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return null;
+    for (const pit of this.mortars) {
+      if (pit.faction !== this.player.faction) continue;
+      const base = this.bases.find((b) => b.def.id === pit.baseId);
+      if (!base || base.owner !== pit.faction) continue;
+      if (Math.hypot(pit.x - this.player.x, pit.z - this.player.z) > MORTAR_USE_RANGE) continue;
+      if (Math.abs(this.player.y - pit.y) > 1.2) continue;
+      if (!this.facingPoint(pit.x, pit.z)) continue;
+      return pit;
+    }
+    return null;
+  }
+
+  private enterMortar(pit: MortarState): void {
+    if (this.mannedMortar || !this.player.alive) return;
+    this.mannedMortar = pit;
+    this.ladder = null;
+    this.mantle = null;
+    this.mouseDown = false;
+    this.fireHeld = false;
+    this.stick = { x: 0, y: 0, active: false, id: -1 };
+    const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
+    pit.aimX = aim.x;
+    pit.aimZ = aim.z;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.mortarOverlay.open({ x: pit.x, z: pit.z }, this.mortarRange(), this.city.half);
+    this.announce("Manning mortar");
+  }
+
+  private exitMortar(): void {
+    if (!this.mannedMortar) return;
+    this.mannedMortar = null;
+    this.mortarOverlay.close();
+  }
+
+  private aimMortar(x: number, z: number): void {
+    const pit = this.mannedMortar;
+    if (!pit) return;
+    const aim = clampToRange(pit.x, pit.z, x, z, this.mortarRange());
+    pit.aimX = aim.x;
+    pit.aimZ = aim.z;
+  }
+
+  private fireMortar(): void {
+    const pit = this.mannedMortar;
+    if (!pit || pit.phase !== "ready" || !this.player.alive) return;
+    const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const yaw = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const muzzle = muzzleOf(pit, yaw);
+    const mesh = makeGrenadeMesh();
+    mesh.position.set(muzzle.x, muzzle.y, muzzle.z);
+    this.scene.add(mesh);
+    pit.tube.rotation.y = yaw;
+    pit.shell = {
+      mesh,
+      sx: muzzle.x,
+      sy: muzzle.y,
+      sz: muzzle.z,
+      tx: pit.aimX,
+      tz: pit.aimZ,
+      t: 0,
+      duration: mortarFlightTime(dist, this.mortarRange()),
+      peak: shellPeak(dist),
+    };
+    pit.phase = "flight";
+    pit.shots += 1;
+    this.audio.gun("rocket");
+    this.incomingShell(pit.aimX, pit.aimZ, pit.shell.duration);
+    this.log("mortar", `${pit.id} fired at ${pit.aimX.toFixed(1)},${pit.aimZ.toFixed(1)} (${pit.shell.duration.toFixed(1)}s flight).`);
+  }
+
+  private updateMortars(dt: number): void {
+    const point = { x: 0, y: 0, z: 0 };
+    for (const pit of this.mortars) {
+      if (pit.phase === "flight" && pit.shell) {
+        const shell = pit.shell;
+        shell.t += dt;
+        shellPosition(shell, point);
+        shell.mesh.position.set(point.x, point.y, point.z);
+        shell.mesh.rotation.x += dt * 6;
+        shell.mesh.rotation.z += dt * 4;
+        if (shell.t >= shell.duration) {
+          this.scene.remove(shell.mesh);
+          pit.shell = null;
+          // Same blast as a small propane tank: radius, damage, and chain reactions into cars and tanks.
+          this.blastAt(shell.tx, 0.48, shell.tz, MORTAR_BLAST_RADIUS, MORTAR_BLAST_DAMAGE, true, pit.faction, "propane", this.player?.id ?? 0);
+          pit.phase = "reloading";
+          pit.reload = MORTAR_RELOAD_AFTER_IMPACT;
+        }
+      } else if (pit.phase === "reloading") {
+        pit.reload -= dt;
+        if (pit.reload <= 0) {
+          pit.reload = 0;
+          pit.phase = "ready";
+        }
+      }
+      if (pit === this.mannedMortar && pit.phase === "ready") pit.tube.rotation.y = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
+    }
+    const pit = this.mannedMortar;
+    if (!pit) return;
+    const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const flight = pit.shell ? pit.shell.duration : mortarFlightTime(dist, this.mortarRange());
+    const eta = pit.shell ? Math.max(0, pit.shell.duration - pit.shell.t) : 0;
+    this.mortarOverlay.setStatus(pit.phase, pit.reload, dist, flight, eta);
+    const shellPos = pit.shell ? (shellPosition(pit.shell, point), { x: point.x, z: point.z }) : null;
+    const units: OverlayUnit[] = [];
+    for (const bot of this.bots) if (bot.alive) units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    for (const unit of this.commanders()) {
+      if (unit.alive) units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+    }
+    const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
+    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases);
+  }
+
+  mortarSnapshot(): unknown[] {
+    return this.mortars.map((m) => ({
+      id: m.id,
+      baseId: m.baseId,
+      faction: m.faction,
+      x: m.x,
+      z: m.z,
+      phase: m.phase,
+      reload: m.reload,
+      aimX: m.aimX,
+      aimZ: m.aimZ,
+      shots: m.shots,
+      flight: m.shell ? { t: m.shell.t, duration: m.shell.duration } : null,
+      manned: m === this.mannedMortar,
+      maxRange: this.mortarRange(),
+    }));
+  }
+
+  /** Test hooks. */
+  useMortar(): boolean {
+    const pit = this.nearbyMortar();
+    if (!pit) return false;
+    this.enterMortar(pit);
+    return true;
+  }
+
+  aimMortarAt(x: number, z: number): void {
+    this.aimMortar(x, z);
+  }
+
+  fireMortarNow(): void {
+    this.fireMortar();
+  }
+
+  leaveMortar(): void {
+    this.exitMortar();
   }
 
   private nearbyTurret(): TurretState | null {
@@ -4491,6 +5448,7 @@ export class Game {
     const turret = this.mannedTurret;
     if (!turret || turret.disabled > 0 || turret.cooldown > 0) return;
     turret.cooldown = 0.09;
+    this.player.protectUntil = 0;
     const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
     dir.x += (Math.random() - 0.5) * 0.02;
     dir.y += (Math.random() - 0.5) * 0.02;
@@ -4601,7 +5559,9 @@ export class Game {
     weapon: string,
     ownerId: number,
   ): void {
-    this.audio.explosion();
+    const earshot = Math.max(0, 1 - Math.hypot(this.player.x - x, this.player.z - z) / 110);
+    this.audio.explosion(0.25 + 0.75 * earshot, radius / 4.5);
+    this.shakeFrom(x, y, z, radius);
     const fire = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(1.05, radius * 0.38), 10, 8),
       new THREE.MeshBasicMaterial({ color: 0xffb15a, transparent: true, opacity: 0.88 }),
@@ -4802,6 +5762,10 @@ export class Game {
 
   private refreshAction(near: PickupState | null): void {
     this.actionLabel = "";
+    if (this.mannedMortar) {
+      this.actionLabel = "EXIT MORTAR";
+      return;
+    }
     if (this.mannedTurret) {
       this.actionLabel = "EXIT TURRET";
       return;
@@ -4810,6 +5774,18 @@ export class Game {
     const turret = this.nearbyTurret();
     if (turret && this.facingPoint(turret.x, turret.z)) {
       this.actionLabel = "MAN TURRET";
+      return;
+    }
+    if (this.nearbyMortar()) {
+      this.actionLabel = "USE MORTAR";
+      return;
+    }
+    if (this.zipStationNear()) {
+      this.actionLabel = "USE ZIPLINE";
+      return;
+    }
+    if (!this.chuteEquipped && this.chuteStationNear()) {
+      this.actionLabel = "GRAB PARACHUTE";
       return;
     }
     const ladder = this.nearbyLadder();
@@ -4899,6 +5875,15 @@ export class Game {
   }
 
   private performAction(): void {
+    if (this.actionLabel === "EXIT MORTAR") {
+      this.exitMortar();
+      return;
+    }
+    if (this.actionLabel === "USE MORTAR") {
+      const pit = this.nearbyMortar();
+      if (pit) this.enterMortar(pit);
+      return;
+    }
     if (this.mannedTurret || this.actionLabel === "EXIT TURRET") {
       this.exitTurret();
       return;
@@ -4909,6 +5894,17 @@ export class Game {
       return;
     }
     if (this.ladder) return;
+    if (this.actionLabel === "USE ZIPLINE") {
+      const station = this.zipStationNear();
+      if (station) this.startZip(station);
+      return;
+    }
+    if (this.actionLabel === "GRAB PARACHUTE") {
+      this.chuteEquipped = true;
+      this.audio.ui();
+      this.floater("PARACHUTE EQUIPPED");
+      return;
+    }
     const ladder = this.nearbyLadder();
     if (ladder && this.actionLabel === "CLIMB LADDER") {
       this.ladder = ladder;
@@ -4956,7 +5952,9 @@ export class Game {
     }
     this.refreshAction(near);
     const prompt = $("prompt");
-    if (this.mannedTurret) {
+    if (this.mannedMortar) {
+      prompt.classList.add("hidden");
+    } else if (this.mannedTurret) {
       prompt.classList.remove("hidden");
       prompt.textContent = "EXIT TURRET";
     } else if (this.ladder) {
@@ -5043,10 +6041,17 @@ export class Game {
     const delta = b.clone().sub(a);
     const length = delta.length();
     if (length < 0.08) return;
+    // At night tracers are fatter and fully opaque, and every shot throws a brief light at the muzzle.
+    const thick = this.night ? 2.4 : 1;
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.012, length, 5, 1, true),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.CylinderGeometry(0.02 * thick, 0.012 * thick, length, 5, 1, true),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: this.night ? 1 : 0.92, depthWrite: false, fog: false }),
     );
+    if (this.flashLight) {
+      this.flashLight.position.copy(a);
+      this.flashLight.color.setHex(color);
+      this.flashLife = 0.07;
+    }
     mesh.position.copy(a).add(b).multiplyScalar(0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     this.scene.add(mesh);
@@ -5670,7 +6675,10 @@ export class Game {
     if (replaying) this.applyReplayVisuals();
     const eye = this.player.y + (this.crouch ? 1.15 : 1.62);
     const look = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
-    const targetFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
+    const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
+    const fpView = this.firstPerson || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
@@ -5691,7 +6699,7 @@ export class Game {
       if (this.debugFocus) this.camera.position.set(this.debugFocus.cx, this.debugFocus.cy, this.debugFocus.cz);
       else this.camera.position.set(fx + 11, 13.5, fz - 15);
       this.camera.lookAt(fx, this.debugFocus ? 1.05 : 1.5, fz);
-    } else if (this.firstPerson) {
+    } else if (fpView) {
       const eyeY = this.mannedTurret ? this.player.y + TURRET_BARREL_Y + 0.18 : eye;
       this.camera.position.set(this.player.x, eyeY, this.player.z);
       this.camera.lookAt(this.camera.position.clone().add(look));
@@ -5731,10 +6739,17 @@ export class Game {
       aim.y += 0.15;
       this.camera.lookAt(aim);
     }
-    this.viewmodel.visible = this.firstPerson && this.player.alive && !this.mannedTurret && !this.overhead && !this.killCam;
+    if (this.shake > 0 && !replaying && !this.overhead && !this.spectator()) {
+      const s = this.shake;
+      this.camera.position.x += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.position.y += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.position.z += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.rotateZ((Math.random() - 0.5) * 0.05 * s);
+    }
+    this.viewmodel.visible = fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && this.viewFlash > 0;
-    if (!replaying) this.player.model.root.visible = this.player.alive && !this.firstPerson;
+    if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
     if (replaying) this.restoreReplayVisuals();
@@ -5770,8 +6785,10 @@ export class Game {
     action.textContent = this.healing ? "HEALING" : this.actionLabel || "ACTION";
     $("health-fill").parentElement?.classList.toggle("healing", this.healing);
     $("desktop-hint").classList.toggle("hidden", showAction || this.touchMode);
-    $("hitmarker").classList.toggle("hidden", this.hitTimer <= 0);
+    $("hitmarker").classList.toggle("hidden", this.hitTimer <= 0 && this.headTimer <= 0);
+    $("hitmarker").classList.toggle("head", this.headTimer > 0);
     $("damage-vignette").classList.toggle("on", this.hurtTimer > 0);
+    this.syncTactical();
     $("respawn").classList.toggle("hidden", this.player.alive || this.spectator());
     const killCamOn = Boolean(this.killCam) && !this.player.alive && !this.spectator();
     $("killcam").classList.toggle("hidden", !killCamOn);
@@ -5828,6 +6845,71 @@ export class Game {
     }
   }
 
+  private syncTactical(): void {
+    const live = this.player.alive && !this.spectator();
+    // ADS button, crosshair tightening and sniper scope
+    $("btn-ads").classList.toggle("on", this.ads);
+    $("crosshair").classList.toggle("ads", this.adsT > 0.5);
+    $("scope").classList.toggle("hidden", !(live && this.scoped()));
+    // Spawn protection shimmer
+    const protectedNow = live && this.player.protectUntil > this.time;
+    $("protect-shimmer").classList.toggle("on", protectedNow);
+    // Directional damage arcs
+    this.arcs = this.arcs.filter((a) => this.time - a.born < ARC_SECONDS);
+    const arcHost = $("damage-arcs");
+    while (arcHost.children.length < this.arcs.length) {
+      const el = document.createElement("i");
+      el.className = "dmg-arc";
+      arcHost.appendChild(el);
+    }
+    for (let i = 0; i < arcHost.children.length; i++) {
+      const el = arcHost.children[i] as HTMLElement;
+      const arc = this.arcs[i];
+      if (!arc || !live) {
+        el.style.opacity = "0";
+        continue;
+      }
+      // Angles are measured from straight ahead; the arc ring is rotated clockwise on screen.
+      const deg = (-arc.angle * 180) / Math.PI;
+      el.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      el.style.opacity = String(Math.max(0, 1 - (this.time - arc.born) / ARC_SECONDS).toFixed(2));
+    }
+    // Kill feed
+    this.feed = this.feed.filter((f) => this.time - f.born < FEED_SECONDS);
+    const feedKey = this.feed.map((f) => `${f.born}:${f.text}:${(this.time - f.born > FEED_SECONDS - 1) ? 1 : 0}`).join("|");
+    if (feedKey !== this.feedKey) {
+      this.feedKey = feedKey;
+      $("killfeed").innerHTML = this.feed
+        .map((f) => {
+          const fade = this.time - f.born > FEED_SECONDS - 1 ? " fade" : "";
+          return `<div class="feed-row ${f.killer}${fade}">${f.text}</div>`;
+        })
+        .join("");
+    }
+    // Squad pills
+    for (const order of ["follow", "attack", "hold"] as SquadOrder[]) {
+      $(`squad-${order}`).classList.toggle("on", this.squadOrder === order && this.squadIds.size > 0);
+    }
+    $("squad-strip").classList.toggle("hidden", !live || !this.touchMode);
+    // Streak button
+    const streakBtn = $("btn-streak");
+    const reward = this.uavReady ? "UAV" : this.dropReady ? "DROP" : "";
+    const uavLeft = Math.max(0, this.uavUntil - this.time);
+    streakBtn.classList.toggle("hidden", !live || (!reward && uavLeft <= 0));
+    streakBtn.textContent = reward ? `${reward} [Q]` : `UAV ${Math.ceil(uavLeft)}s`;
+    streakBtn.classList.toggle("ready", Boolean(reward));
+    $("streak-count").textContent = live && this.streak > 0 ? `STREAK ${this.streak}` : "";
+  }
+
+  private enemyRevealed(unit: Actor): boolean {
+    if (this.time < this.uavUntil) return true;
+    for (const friend of this.living()) {
+      if (friend.faction === unit.faction) continue;
+      if (Math.hypot(friend.x - unit.x, friend.z - unit.z) < 30) return true;
+    }
+    return false;
+  }
+
   private drawMinimap(): void {
     const canvas = $("minimap") as HTMLCanvasElement;
     const ctx = canvas.getContext("2d");
@@ -5840,6 +6922,8 @@ export class Game {
     const scale = (w - 16) / (this.city.half * 2);
     const tx = (x: number) => w / 2 + x * scale;
     const tz = (z: number) => h / 2 - z * scale;
+    ctx.fillStyle = "rgba(255,255,255,0.07)";
+    for (const r of this.city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.strokeRect(6, 6, w - 12, h - 12);
     for (const base of this.bases) {
@@ -5852,17 +6936,50 @@ export class Game {
         ctx.fillRect(tx(base.def.x) - 2, tz(base.def.z) - 2, 4, 4);
       }
     }
+    const fogged = !this.spectator();
+    const uav = this.time < this.uavUntil;
+    if (uav) {
+      // Radar sweep line
+      const a = (this.time * 2.2) % (Math.PI * 2);
+      ctx.strokeStyle = "rgba(120,255,170,0.35)";
+      ctx.beginPath();
+      ctx.moveTo(w / 2, h / 2);
+      ctx.lineTo(w / 2 + Math.cos(a) * w * 0.7, h / 2 + Math.sin(a) * h * 0.7);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(120,255,170,0.5)";
+      ctx.strokeRect(6, 6, w - 12, h - 12);
+    }
     for (const bot of this.bots) {
       if (!bot.alive) continue;
+      const enemy = bot.faction !== this.player.faction;
+      if (fogged && enemy && !this.enemyRevealed(bot)) continue;
       ctx.fillStyle = bot.faction === "blue" ? "#8cbcff" : "#ff9a9a";
       ctx.fillRect(tx(bot.x) - 1.5, tz(bot.z) - 1.5, 3, 3);
+      if (this.squadIds.has(bot.id)) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.strokeRect(tx(bot.x) - 3, tz(bot.z) - 3, 6, 6);
+      }
+      if (uav && enemy) {
+        ctx.strokeStyle = "rgba(255,90,90,0.8)";
+        ctx.beginPath();
+        ctx.arc(tx(bot.x), tz(bot.z), 4 + 2 * Math.sin(this.time * 6), 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     for (const unit of this.commanders()) {
       if (!unit.alive || unit === this.player) continue;
+      const enemy = unit.faction !== this.player.faction;
+      if (fogged && enemy && !this.enemyRevealed(unit)) continue;
       ctx.fillStyle = unit.faction === "blue" ? "#9ec5ff" : "#ffd36a";
       ctx.beginPath();
       ctx.arc(tx(unit.x), tz(unit.z), 4, 0, Math.PI * 2);
       ctx.fill();
+      if (uav && enemy) {
+        ctx.strokeStyle = "rgba(255,90,90,0.9)";
+        ctx.beginPath();
+        ctx.arc(tx(unit.x), tz(unit.z), 7 + 2 * Math.sin(this.time * 6), 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     if (this.player.alive) {
       ctx.save();

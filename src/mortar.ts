@@ -1,0 +1,290 @@
+import * as THREE from "three";
+import type { CityMap } from "./map";
+
+/** Max range as a fraction of the full map width (the distance across the whole map). */
+export const MORTAR_RANGE_FRACTION = 0.6;
+/** Flight time at zero range and at max range, in seconds; it scales linearly in between. */
+export const MORTAR_FLIGHT_MIN = 2.0;
+export const MORTAR_FLIGHT_MAX = 4.0;
+/** The pit only reloads once the previous round has landed and exploded, this many seconds later. */
+export const MORTAR_RELOAD_AFTER_IMPACT = 2.0;
+/** How close (and facing) the player must stand to use the pit. */
+export const MORTAR_USE_RANGE = 3.4;
+/** Blast spec: identical to a small propane tank. */
+export const MORTAR_BLAST_RADIUS = 3.6;
+export const MORTAR_BLAST_DAMAGE = 52;
+
+export type MortarPhase = "ready" | "flight" | "reloading";
+
+export interface MortarShell {
+  mesh: THREE.Object3D;
+  sx: number;
+  sy: number;
+  sz: number;
+  tx: number;
+  tz: number;
+  t: number;
+  duration: number;
+  peak: number;
+}
+
+export interface MortarState {
+  id: string;
+  baseId: string;
+  faction: "blue" | "red";
+  x: number;
+  y: number;
+  z: number;
+  tube: THREE.Group;
+  phase: MortarPhase;
+  /** Seconds left in the post-impact reload. */
+  reload: number;
+  aimX: number;
+  aimZ: number;
+  shell: MortarShell | null;
+  shots: number;
+}
+
+export function mortarMaxRange(mapHalf: number): number {
+  return mapHalf * 2 * MORTAR_RANGE_FRACTION;
+}
+
+export function mortarFlightTime(dist: number, maxRange: number): number {
+  const f = Math.max(0, Math.min(1, dist / maxRange));
+  return MORTAR_FLIGHT_MIN + (MORTAR_FLIGHT_MAX - MORTAR_FLIGHT_MIN) * f;
+}
+
+/** Clamp a target to the circle of radius `max` around the pit. */
+export function clampToRange(px: number, pz: number, x: number, z: number, max: number): { x: number; z: number } {
+  const dx = x - px;
+  const dz = z - pz;
+  const d = Math.hypot(dx, dz);
+  if (d <= max) return { x, z };
+  return { x: px + (dx / d) * max, z: pz + (dz / d) * max };
+}
+
+/** Mortar tube mounted on a base plate and bipod. The group yaws toward the target. */
+export function makeMortarTube(): THREE.Group {
+  const root = new THREE.Group();
+  const steel = new THREE.MeshLambertMaterial({ color: 0x4a5258 });
+  const dark = new THREE.MeshLambertMaterial({ color: 0x2c3338 });
+  const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.55, 0.1, 10), dark);
+  plate.position.y = 0.12;
+  const pivot = new THREE.Group();
+  pivot.position.set(0, 0.2, 0);
+  // Tilt 62 degrees from horizontal toward +z.
+  pivot.rotation.x = Math.PI / 2 - 1.08;
+  const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.3, 10), steel);
+  tube.position.y = 0.65;
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.1, 10), dark);
+  muzzle.position.y = 1.3;
+  pivot.add(tube, muzzle);
+  const legA = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.8), dark);
+  legA.position.set(0.28, 0.5, 0.2);
+  legA.rotation.set(0.5, 0, -0.35);
+  const legB = legA.clone();
+  legB.position.x = -0.28;
+  legB.rotation.z = 0.35;
+  root.add(plate, pivot, legA, legB);
+  return root;
+}
+
+/** Muzzle position and unit-yaw direction for a given target. */
+export function muzzleOf(m: MortarState, yaw: number): { x: number; y: number; z: number } {
+  return { x: m.x + Math.sin(yaw) * 0.55, y: m.y + 1.25, z: m.z + Math.cos(yaw) * 0.55 };
+}
+
+/** Arc height scales with range so shots always lob well over rooftops. */
+export function shellPeak(dist: number): number {
+  return 9 + dist * 0.28;
+}
+
+export function shellPosition(shell: MortarShell, out: { x: number; y: number; z: number }): void {
+  const s = Math.min(1, shell.t / shell.duration);
+  out.x = shell.sx + (shell.tx - shell.sx) * s;
+  out.z = shell.sz + (shell.tz - shell.sz) * s;
+  out.y = shell.sy + (0.2 - shell.sy) * s + shell.peak * 4 * s * (1 - s);
+}
+
+export interface OverlayUnit {
+  x: number;
+  z: number;
+  color: string;
+  r: number;
+}
+
+/**
+ * Enlarged top-down map shown while manning a mortar. Dragging anywhere on the map (mouse or touch) moves the
+ * targeting reticle; it is clamped to the circular range boundary around the pit.
+ */
+export class MortarOverlay {
+  private readonly root = document.getElementById("mortar-ui") as HTMLElement;
+  private readonly canvas = document.getElementById("mortar-map") as HTMLCanvasElement;
+  private readonly status = document.getElementById("mortar-status") as HTMLElement;
+  private readonly info = document.getElementById("mortar-info") as HTMLElement;
+  private readonly fireBtn = document.getElementById("mortar-fire") as HTMLButtonElement;
+  private readonly exitBtn = document.getElementById("mortar-exit") as HTMLButtonElement;
+  private dragging = false;
+  private pit: { x: number; z: number } | null = null;
+  private maxRange = 1;
+  private half = 62;
+  onAim: (x: number, z: number) => void = () => {};
+  onFire: () => void = () => {};
+  onExit: () => void = () => {};
+
+  constructor() {
+    const c = this.canvas;
+    c.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      this.dragging = true;
+      c.setPointerCapture(e.pointerId);
+      this.aimFrom(e);
+    });
+    c.addEventListener("pointermove", (e) => {
+      if (this.dragging) this.aimFrom(e);
+    });
+    const stop = (e: PointerEvent) => {
+      this.dragging = false;
+      if (c.hasPointerCapture(e.pointerId)) c.releasePointerCapture(e.pointerId);
+    };
+    c.addEventListener("pointerup", stop);
+    c.addEventListener("pointercancel", stop);
+    this.fireBtn.addEventListener("click", () => this.onFire());
+    this.exitBtn.addEventListener("click", () => this.onExit());
+  }
+
+  get visible(): boolean {
+    return !this.root.classList.contains("hidden");
+  }
+
+  open(pit: { x: number; z: number }, maxRange: number, half: number): void {
+    this.pit = pit;
+    this.maxRange = maxRange;
+    this.half = half;
+    this.root.classList.remove("hidden");
+  }
+
+  close(): void {
+    this.dragging = false;
+    this.root.classList.add("hidden");
+  }
+
+  private worldFrom(e: PointerEvent): { x: number; z: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const u = (e.clientX - rect.left) / rect.width;
+    const v = (e.clientY - rect.top) / rect.height;
+    const span = this.span();
+    return { x: (u - 0.5) * span, z: (0.5 - v) * span };
+  }
+
+  private span(): number {
+    return this.half * 2 + 6;
+  }
+
+  private aimFrom(e: PointerEvent): void {
+    const w = this.worldFrom(e);
+    this.onAim(w.x, w.z);
+  }
+
+  /** Update buttons and text. `eta` is seconds until the round in flight lands. */
+  setStatus(phase: MortarPhase, reload: number, dist: number, flight: number, eta: number): void {
+    const label = phase === "flight" ? "IN FLIGHT" : phase === "reloading" ? "RELOADING" : "READY";
+    this.status.textContent = label;
+    this.status.dataset.phase = phase;
+    const detail =
+      phase === "flight" ? `Impact in ${eta.toFixed(1)}s`
+      : phase === "reloading" ? `Ready in ${reload.toFixed(1)}s`
+      : "Drag the reticle, then FIRE";
+    this.info.textContent = `${detail} · Range ${dist.toFixed(0)}m / ${this.maxRange.toFixed(0)}m · Flight ${flight.toFixed(1)}s`;
+    this.fireBtn.disabled = phase !== "ready";
+  }
+
+  draw(
+    city: CityMap,
+    aim: { x: number; z: number },
+    shell: { x: number; z: number } | null,
+    units: OverlayUnit[],
+    bases: Array<{ x: number; z: number; color: string; name: string }>,
+  ): void {
+    if (!this.pit) return;
+    const ctx = this.canvas.getContext("2d");
+    if (!ctx) return;
+    const size = this.canvas.width;
+    const scale = size / this.span();
+    const tx = (x: number) => size / 2 + x * scale;
+    const tz = (z: number) => size / 2 - z * scale;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = "#1b2128";
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = "#2b3138";
+    ctx.fillRect(tx(-city.half), tz(city.half), city.half * 2 * scale, city.half * 2 * scale);
+    ctx.fillStyle = "#4a525b";
+    for (const r of city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
+    ctx.fillStyle = "#6b6258";
+    for (const s of city.shells) ctx.fillRect(tx(s.minX), tz(s.maxZ), (s.maxX - s.minX) * scale, (s.maxZ - s.minZ) * scale);
+    for (const b of city.smallBuildings) ctx.fillRect(tx(b.x) - 2, tz(b.z) - 2, 4, 4);
+
+    for (const base of bases) {
+      ctx.strokeStyle = base.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(tx(base.x), tz(base.z), 5.2 * scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = base.color;
+      ctx.font = "11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(base.name, tx(base.x), tz(base.z) - 5.8 * scale - 3);
+    }
+    for (const u of units) {
+      ctx.fillStyle = u.color;
+      ctx.beginPath();
+      ctx.arc(tx(u.x), tz(u.z), u.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 60% range boundary.
+    ctx.save();
+    ctx.setLineDash([10, 7]);
+    ctx.strokeStyle = "#ffcf5a";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(tx(this.pit.x), tz(this.pit.z), this.maxRange * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Pit marker and line to the reticle.
+    ctx.strokeStyle = "rgba(255,255,255,0.45)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(tx(this.pit.x), tz(this.pit.z));
+    ctx.lineTo(tx(aim.x), tz(aim.z));
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(tx(this.pit.x), tz(this.pit.z), 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (shell) {
+      ctx.fillStyle = "#ffe08a";
+      ctx.beginPath();
+      ctx.arc(tx(shell.x), tz(shell.z), 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Reticle: blast radius ring plus crosshair.
+    const ax = tx(aim.x);
+    const az = tz(aim.z);
+    ctx.strokeStyle = "#ff5a4a";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(ax, az, MORTAR_BLAST_RADIUS * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(ax, az, 14, 0, Math.PI * 2);
+    ctx.moveTo(ax - 22, az);
+    ctx.lineTo(ax + 22, az);
+    ctx.moveTo(ax, az - 22);
+    ctx.lineTo(ax, az + 22);
+    ctx.stroke();
+  }
+}

@@ -31,10 +31,25 @@ export interface StationAnchor {
   z: number;
 }
 
+export interface MortarAnchor {
+  id: string;
+  baseId: string;
+  faction: "blue" | "red";
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Mortar pit center, relative to the HQ center (negated for Red). */
+const MORTAR_OFFSET = { x: 4.5, z: -3.3 };
+/** Half-size of the sandbag ring. */
+const MORTAR_RING = 1.15;
+
 export interface FortBuild {
   forts: FortAnchor[];
   turrets: TurretAnchor[];
   stations: StationAnchor[];
+  mortars: MortarAnchor[];
   waypoints: Waypoint[];
 }
 
@@ -59,15 +74,25 @@ const SANDBAG = 0xb7a27a;
 const DECK = 0x5c656c;
 const CRATE = 0x6b5a3e;
 
-const SPECS: FortSpec[] = [
-  { baseId: "blue-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
-  { baseId: "red-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
-  { baseId: "plaza", halfX: 7.3, halfZ: 7.3, gate: 4.2, sides: ["n", "s", "e", "w"] },
-  { baseId: "comms", halfX: 6.7, halfZ: 6.7, gate: 3.8, sides: ["n", "s", "e", "w"] },
-  { baseId: "depot", halfX: 5.7, halfZ: 5.7, gate: 3.6, sides: ["n", "s", "e", "w"] },
-  { baseId: "overpass", halfX: 6.5, halfZ: 4.9, gate: 3.6, sides: ["e", "w"] },
-  { baseId: "outpost", halfX: 6.5, halfZ: 6.5, gate: 3.8, sides: ["n", "s", "e", "w"] },
-];
+/** Home-base footprint: slightly larger, and carries the mortar pit on maps that have mortars. */
+const HQ_FORT = { halfX: 7.8, halfZ: 6.9, gate: 4.0 };
+/**
+ * THE standardised capturable ground-base fort. Every non-HQ ground base on every map uses exactly this
+ * footprint and layout: four flush-stair corner towers with chest-height manned-only turrets, sandbag
+ * cover, a Resupply station and a hold-to-heal Medic station.
+ */
+export const STANDARD_FORT = { halfX: 6.5, halfZ: 6.5, gate: 3.8 };
+const STATION_SPOT = { hq: { x: 5.55, z: 3.15 }, standard: { x: 4.25, z: 3.15 } };
+
+export interface FortOptions {
+  /** Build the manned mortar pit inside each HQ fort. */
+  mortars: boolean;
+}
+
+function specFor(base: BaseDef): FortSpec {
+  const size = base.id.endsWith("hq") ? HQ_FORT : STANDARD_FORT;
+  return { baseId: base.id, ...size, sides: ["n", "s", "e", "w"] };
+}
 
 function addSolid(
   batch: MeshBatch,
@@ -104,16 +129,18 @@ export function addForts(
   cover: CoverPoint[],
   bases: BaseDef[],
   groundHeight: (x: number, z: number) => number,
+  options: FortOptions = { mortars: true },
 ): FortBuild {
   const batch = new MeshBatch();
   const forts: FortAnchor[] = [];
   const turrets: TurretAnchor[] = [];
   const stations: StationAnchor[] = [];
+  const mortars: MortarAnchor[] = [];
   const waypoints: Waypoint[] = [];
 
-  for (const spec of SPECS) {
-    const base = bases.find((b) => b.id === spec.baseId);
-    if (!base) continue;
+  for (const base of bases) {
+    if (base.fort === "none") continue;
+    const spec = specFor(base);
     const baseY = groundHeight(base.x, base.z);
     const gates: FortAnchor["gates"] = [];
     const corners: FortAnchor["corners"] = [];
@@ -214,45 +241,36 @@ export function addForts(
       cover.push({ x: cx - sx * 1.7, z: cz - sz * 1.7 });
     });
 
-    // The overpass fort is shallow, so the usual north/south crates sit on two stair lanes.
-    const bags: Array<[number, number, number, number]> =
-      spec.baseId === "overpass"
-        ? [
-            [base.x - 1.7, base.z - 1.35, 1.55, 0.76],
-            [base.x + 1.7, base.z + 1.35, 1.55, 0.76],
-            [base.x - 1.7, base.z + 1.35, 0.76, 1.55],
-            [base.x + 1.7, base.z - 1.35, 0.76, 1.55],
-          ]
-        : [
-            [base.x - 2.5, base.z - 2.3, 2.3, 0.85],
-            [base.x + 2.5, base.z + 2.3, 2.3, 0.85],
-            [base.x - 2.4, base.z + 2.5, 0.85, 2.2],
-            [base.x + 2.4, base.z - 2.5, 0.85, 2.2],
-          ];
+    const bags: Array<[number, number, number, number]> = [
+      [base.x - 2.5, base.z - 2.3, 2.3, 0.85],
+      [base.x + 2.5, base.z + 2.3, 2.3, 0.85],
+      [base.x - 2.4, base.z + 2.5, 0.85, 2.2],
+      [base.x + 2.4, base.z - 2.5, 0.85, 2.2],
+    ];
     for (const [x, z, w, d] of bags) {
       addSolid(batch, colliders, x, baseY + 0.52, z, w, 1.04, d, SANDBAG);
       cover.push({ x: x + (w > d ? 0 : 1.25), z: z + (d > w ? 0 : 1.25) });
     }
-    if (spec.baseId === "overpass") {
-      addSolid(batch, colliders, base.x, baseY + 0.55, base.z - 1.7, 1.05, 1.1, 1.05, CRATE);
-      addSolid(batch, colliders, base.x, baseY + 0.55, base.z + 1.7, 1.05, 1.1, 1.05, CRATE);
-      cover.push({ x: base.x + 1.35, z: base.z - 1.7 }, { x: base.x - 1.35, z: base.z + 1.7 });
-    } else {
-      addSolid(batch, colliders, base.x + 2.1, baseY + 0.55, base.z + 3.35, 1.15, 1.1, 1.15, CRATE);
-      addSolid(batch, colliders, base.x - 2.1, baseY + 0.55, base.z - 3.35, 1.15, 1.1, 1.15, CRATE);
-      cover.push({ x: base.x + 2.1, z: base.z + 2.1 }, { x: base.x - 2.1, z: base.z - 2.1 });
+    addSolid(batch, colliders, base.x + 2.1, baseY + 0.55, base.z + 3.35, 1.15, 1.1, 1.15, CRATE);
+    addSolid(batch, colliders, base.x - 2.1, baseY + 0.55, base.z - 3.35, 1.15, 1.1, 1.15, CRATE);
+    cover.push({ x: base.x + 2.1, z: base.z + 2.1 }, { x: base.x - 2.1, z: base.z - 2.1 });
+
+    // Home bases get a player-manned mortar pit: a sandbag ring tucked into the quarter that holds no
+    // stairs, station, or gate lane. Blue's sits south-east of center, Red's north-west (point mirror).
+    if (options.mortars && (spec.baseId === "blue-hq" || spec.baseId === "red-hq")) {
+      const sign = spec.baseId === "blue-hq" ? 1 : -1;
+      const px = base.x + sign * MORTAR_OFFSET.x;
+      const pz = base.z + sign * MORTAR_OFFSET.z;
+      const ringY = baseY + 0.3;
+      addSolid(batch, colliders, px, ringY, pz - MORTAR_RING, MORTAR_RING * 2 + 0.4, 0.6, 0.4, SANDBAG);
+      addSolid(batch, colliders, px, ringY, pz + MORTAR_RING, MORTAR_RING * 2 + 0.4, 0.6, 0.4, SANDBAG);
+      addSolid(batch, colliders, px - MORTAR_RING, ringY, pz, 0.4, 0.6, MORTAR_RING * 2 - 0.4, SANDBAG);
+      addSolid(batch, colliders, px + MORTAR_RING, ringY, pz, 0.4, 0.6, MORTAR_RING * 2 - 0.4, SANDBAG);
+      batch.box(px, baseY + 0.04, pz, MORTAR_RING * 2 - 0.4, 0.08, MORTAR_RING * 2 - 0.4, 0x3a4046);
+      mortars.push({ id: `${base.id}-mortar`, baseId: base.id, faction: sign === 1 ? "blue" : "red", x: px, y: baseY, z: pz });
     }
 
-    const stationSpot: Record<string, { x: number; z: number }> = {
-      "blue-hq": { x: 5.55, z: 3.15 },
-      "red-hq": { x: 5.55, z: 3.15 },
-      plaza: { x: 4.85, z: 3.45 },
-      comms: { x: 4.25, z: 3.15 },
-      depot: { x: 3.15, z: 2.45 },
-      overpass: { x: 4.55, z: 1.85 },
-      outpost: { x: 4.15, z: 2.85 },
-    };
-    const spot = stationSpot[spec.baseId] ?? { x: 3.2, z: 2.6 };
+    const spot = base.id.endsWith("hq") ? STATION_SPOT.hq : STATION_SPOT.standard;
     const placed: Array<["resupply" | "medic", number, number]> = [
       ["resupply", base.x - spot.x, base.z - spot.z],
       ["medic", base.x + spot.x, base.z + spot.z],
@@ -286,5 +304,5 @@ export function addForts(
   }
 
   batch.finish(group);
-  return { forts, turrets, stations, waypoints };
+  return { forts, turrets, stations, mortars, waypoints };
 }

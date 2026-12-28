@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type { AABB, CoverPoint, LadderDef, Waypoint } from "./types";
 import { MeshBatch } from "./batch";
+import { addHeadlights } from "./world/lights";
 
 const ONE_STORY_HEIGHT = 4;
 
@@ -72,7 +73,7 @@ const RUBBER = 0x1a1d20;
 const TRIM = 0x2a3136;
 const LAMP = 0xd8c27a;
 
-function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, h: number, d: number): void {
+export function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, h: number, d: number): void {
   colliders.push({
     minX: x - w / 2,
     maxX: x + w / 2,
@@ -83,7 +84,7 @@ function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, 
   });
 }
 
-function addLadderMesh(
+export function addLadderMesh(
   batch: MeshBatch,
   ladders: LadderDef[],
   id: string,
@@ -123,7 +124,7 @@ function wheels(batch: MeshBatch, x: number, z: number, alongZ: boolean, length:
   for (const [wx, wz] of spots) batch.box(wx, 0.32, wz, alongZ ? 0.28 : 0.62, 0.52, alongZ ? 0.62 : 0.28, RUBBER);
 }
 
-function addVehicle(
+export function addVehicle(
   batch: MeshBatch,
   colliders: AABB[],
   cover: CoverPoint[],
@@ -200,6 +201,7 @@ function addVehicle(
     pushBox(colliders, cabCenterX, spec.roof / 2, cabCenterZ, cabW, spec.roof, cabD);
   }
 
+  addHeadlights(batch, x, z, alongZ, length, width, 1);
   cover.push({ x: x + (alongZ ? width / 2 + 1.3 : 0), z: z + (alongZ ? 0 : width / 2 + 1.3) });
   vehicles.push({
     id,
@@ -220,7 +222,7 @@ function addVehicle(
   });
 }
 
-function addSmallBuilding(
+export function addSmallBuilding(
   batch: MeshBatch,
   colliders: AABB[],
   ladders: LadderDef[],
@@ -268,7 +270,7 @@ function addSmallBuilding(
   buildings.push({ id, kind, x, z, roofY: h, ladder, approachX, approachZ, faceYaw });
 }
 
-function addFenceRun(
+export function addFenceRun(
   batch: MeshBatch,
   colliders: AABB[],
   x0: number,
@@ -322,148 +324,135 @@ export function addStreetDetail(
   const gaps: Waypoint[] = [];
 
   const sidewalk = 0x7a7368;
-  batch.box(-8.15, 0.045, 0, 1.5, 0.05, 118, sidewalk);
-  batch.box(8.15, 0.045, 0, 1.5, 0.05, 118, sidewalk);
-  batch.box(0, 0.045, -7.15, 118, 0.05, 1.4, sidewalk);
-  batch.box(0, 0.045, 7.15, 118, 0.05, 1.4, sidewalk);
+  // Sidewalk strips hug every curb (street half-width 8) on the block side.
+  for (const line of [-32, 0, 32]) {
+    for (const side of [-1, 1]) {
+      const c = line + side * 8.75;
+      batch.box(c, 0.045, 0, 1.5, 0.05, 118, sidewalk);
+      batch.box(0, 0.046, c, 118, 0.05, 1.5, sidewalk);
+    }
+  }
 
+  // Vehicles park 5.2 off a street centerline, so the center lane and every fort gateway stay open,
+  // and clear of every fort footprint.
   const parked: Array<[VehicleKind, number, number, boolean, number, string]> = [
-    ["sedan", -5.55, -26.2, true, 0x3d4c3a, "sedan-west-south"],
-    ["taxi", -5.55, 11.0, true, 0xc9a227, "taxi-west-mid"],
-    ["van", -5.55, 18.6, true, 0x5c6670, "van-west-north"],
-    ["sedan", -5.55, -41.5, true, 0x3a4550, "sedan-west-hq"],
-    ["sedan", 5.55, -18.4, true, 0x4a4038, "sedan-east-south"],
-    ["taxi", 5.55, 11.2, true, 0xd4ae2e, "taxi-east-mid"],
-    ["bus", 5.55, 20.2, true, 0x2f6280, "bus-east-north"],
-    ["sedan", 5.55, -40.8, true, 0x5a3030, "sedan-east-hq"],
-    ["van", -28.55, -8.8, true, 0x6d7380, "van-west-street"],
-    ["military", -35.35, 21.5, true, 0x4a5538, "military-west-street"],
-    ["sedan", -28.55, 40.2, true, 0x3c342c, "sedan-west-street-n"],
-    ["cargo", 34.3, 27.4, true, 0x6a5340, "cargo-east-street"],
-    ["bus", 24.15, 18.4, true, 0x355e74, "bus-east-street"],
-    ["taxi", 35.35, -40.5, true, 0xc9a227, "taxi-east-street"],
-    ["sedan", 22.4, -35.55, false, 0x2f3a34, "sedan-south-cross"],
+    ["sedan", -5.2, -43.5, true, 0x3a4550, "sedan-west-hq"],
+    ["sedan", 5.2, 43.5, true, 0x5a3030, "sedan-east-hq"],
+    ["sedan", -5.2, -16, true, 0x3d4c3a, "sedan-west-south"],
+    ["taxi", -5.2, 14, true, 0xc9a227, "taxi-west-mid"],
+    ["bus", 5.2, 14, true, 0x2f6280, "bus-east-north"],
+    ["sedan", 5.2, -16, true, 0x4a4038, "sedan-east-south"],
+    ["van", -26.8, -16, true, 0x6d7380, "van-west-street"],
+    ["military", -37.2, 16, true, 0x4a5538, "military-west-street"],
+    ["sedan", -26.8, 48, true, 0x3c342c, "sedan-west-street-n"],
+    ["cargo", 37.2, 16, true, 0x6a5340, "cargo-east-street"],
+    ["bus", 26.8, -16, true, 0x355e74, "bus-east-street"],
+    ["taxi", 37.2, -48, true, 0xc9a227, "taxi-east-street"],
+    ["sedan", 16, -26.8, false, 0x2f3a34, "sedan-south-cross"],
     ["van", -14.8, 35.55, false, 0x4e5962, "van-north-cross"],
-    ["cargo", 30.2, 35.5, false, 0x5c4a38, "cargo-north-cross"],
-    ["sedan", -32.4, 4.75, false, 0x3a4550, "sedan-west-avenue"],
-    ["taxi", 33.6, -4.75, false, 0xd4ae2e, "taxi-east-avenue"],
-    ["military", 32.6, -35.55, false, 0x445038, "military-south-cross"],
-    ["bus", -28.7, -18.0, true, 0x3d6a82, "bus-west-street"],
-    ["van", 14.2, 24.6, true, 0x616870, "van-lot-east"],
+    ["cargo", 48, 26.8, false, 0x5c4a38, "cargo-north-cross"],
+    ["sedan", -16, 5.2, false, 0x3a4550, "sedan-west-avenue"],
+    ["taxi", 16, -5.2, false, 0xd4ae2e, "taxi-east-avenue"],
+    ["military", -48, -37.2, false, 0x445038, "military-south-cross"],
+    ["van", 48, 5.2, false, 0x616870, "van-lot-east"],
   ];
   for (const [kind, x, z, alongZ, color, id] of parked) {
     addVehicle(batch, colliders, cover, vehicles, kind, x, z, alongZ, color, id);
   }
 
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "shop-sw", "shop", -15.6, -19.4, 5.2, 4.4, ONE_STORY_HEIGHT, 0x7a624c);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "guard-se", "guard", 13.4, -25.8, 3.6, 3.4, ONE_STORY_HEIGHT, 0x5e6758);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "garage-nw", "garage", -20.6, 29.6, 5.4, 4.6, ONE_STORY_HEIGHT, 0x5c564c);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "utility-ne", "utility", 31.2, 20.2, 4.4, 4.0, ONE_STORY_HEIGHT, 0x656058);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "kiosk-east", "kiosk", 9.6, -12.6, 2.3, 2.1, 2.35, 0x8a7048);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "kiosk-west", "kiosk", -12.2, 14.6, 2.2, 2.0, 2.3, 0x7d6844);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "shelter-west", "shelter", -11.2, 20.4, 3.6, 1.55, 2.45, 0x4e5c64);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "shelter-east", "shelter", 12.6, 17.8, 3.6, 1.55, 2.45, 0x4e5c64);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "shed-east", "shed", 30.6, 8.4, 3.1, 2.7, 2.6, 0x6a5d4c);
-  addSmallBuilding(batch, colliders, ladders, cover, buildings, "garage-west", "garage", -33.6, -20.8, 4.3, 3.5, 2.8, 0x5a5348);
+  // Small buildings sit in the rear strip of the four corner blocks (z = +/-57.5), at least 2.5 units
+  // behind the large buildings' front doors and clear of every street.
+  const smalls: Array<[string, string, number, number, number, number, number, number]> = [
+    ["shelter-west", "shelter", -57, -57.5, 3.6, 1.55, 2.45, 0x4e5c64],
+    ["shop-sw", "shop", -51, -57.5, 5.2, 4.4, ONE_STORY_HEIGHT, 0x7a624c],
+    ["kiosk-west", "kiosk", -45, -57.5, 2.2, 2.0, 2.3, 0x7d6844],
+    ["guard-se", "guard", 45, -57.5, 3.6, 3.4, ONE_STORY_HEIGHT, 0x5e6758],
+    ["garage-west", "garage", 51.5, -57.5, 4.3, 3.5, 2.8, 0x5a5348],
+    ["kiosk-east", "kiosk", 57, -57.5, 2.3, 2.1, 2.35, 0x8a7048],
+    ["garage-nw", "garage", -45, 57.5, 5.4, 4.6, ONE_STORY_HEIGHT, 0x5c564c],
+    ["utility-ne", "utility", -52.5, 57.5, 4.4, 4.0, ONE_STORY_HEIGHT, 0x656058],
+    ["shed-east", "shed", -57.8, 57.5, 3.1, 2.7, 2.6, 0x6a5d4c],
+    ["shelter-east", "shelter", 48, 57.5, 3.6, 1.55, 2.45, 0x4e5c64],
+  ];
+  for (const [id, kind, x, z, w, d, h, color] of smalls) {
+    addSmallBuilding(batch, colliders, ladders, cover, buildings, id, kind, x, z, w, d, h, color);
+  }
 
-  // Depot yard: chain-link with road-facing gaps. Capture ring stays open.
-  addFenceRun(batch, colliders, 18.6, -24.2, 18.6, -18.0, 2.18, "chain");
-  addFenceRun(batch, colliders, 18.6, -14.0, 18.6, -8.2, 2.18, "chain");
-  addFenceRun(batch, colliders, 33.4, -24.2, 33.4, -18.0, 2.18, "chain");
-  addFenceRun(batch, colliders, 33.4, -14.0, 33.4, -8.2, 2.18, "chain");
-  addFenceRun(batch, colliders, 18.6, -24.2, 24.2, -24.2, 2.18, "chain");
-  addFenceRun(batch, colliders, 27.8, -24.2, 33.4, -24.2, 2.18, "chain");
-  addFenceRun(batch, colliders, 18.6, -8.2, 24.2, -8.2, 1.28, "concrete");
-  addFenceRun(batch, colliders, 27.8, -8.2, 33.4, -8.2, 1.28, "concrete");
-  gaps.push({ x: 18.6, z: -16 }, { x: 26, z: -24.2 }, { x: 26, z: -8.2 }, { x: 26, z: -16 });
-
-  // Outpost south yard fence, street stays open.
-  addFenceRun(batch, colliders, -30.4, -38.7, -26.0, -38.7, 1.08, "low");
-  addFenceRun(batch, colliders, -22.0, -38.7, -17.6, -38.7, 1.08, "low");
-  addFenceRun(batch, colliders, -30.4, -38.7, -30.4, -37.2, 1.08, "low");
-  gaps.push({ x: -24, z: -38.7 }, { x: -24, z: -37.4 });
-
-  // Alley chain-link off the main avenues, with mid-block gaps.
-  addFenceRun(batch, colliders, -26.2, -22.5, -26.2, -18.4, 2.16, "chain");
-  addFenceRun(batch, colliders, -26.2, -13.6, -26.2, -8.6, 2.16, "chain");
-  addFenceRun(batch, colliders, 26.4, 8.6, 26.4, 13.4, 2.16, "chain");
-  addFenceRun(batch, colliders, 26.4, 17.2, 26.4, 20.6, 2.16, "chain");
-  gaps.push({ x: -26.2, z: -16 }, { x: 26.4, z: 15.3 });
-
-  // Metal perimeter beside the west garage lot.
-  addFenceRun(batch, colliders, -35.15, -21.4, -35.15, -15.2, 2.22, "metal");
-  addFenceRun(batch, colliders, -35.15, -21.4, -33.4, -21.4, 2.22, "metal");
-  gaps.push({ x: -33.6, z: -18.2 });
-
-  // Low shop-yard fence with a walk-through gap.
-  addFenceRun(batch, colliders, -19.2, -21.3, -17.4, -21.3, 1.06, "low");
-  addFenceRun(batch, colliders, -13.8, -21.3, -11.6, -21.3, 1.06, "low");
-  gaps.push({ x: -15.6, z: -21.3 }, { x: -18.8, z: -22.6 }, { x: -6.4, z: -34 });
-
-  // Concrete barriers shaping side lanes without sealing them.
-  addFenceRun(batch, colliders, -20.4, -4.7, -17.6, -4.7, 1.18, "concrete");
-  addFenceRun(batch, colliders, 21.2, 4.7, 24.0, 4.7, 1.18, "concrete");
+  // Street fences sit on the curb side of the lanes, with walk-through gaps. They stay clear of fort gates.
+  // Concrete barrier on the south edge of the plaza's west street.
+  addFenceRun(batch, colliders, -20, -6.9, -12, -6.9, 1.18, "concrete");
+  // Chain-link on the north edge of the plaza's east street, with a gap mid-run.
+  addFenceRun(batch, colliders, 12, 6.9, 15, 6.9, 2.18, "chain");
+  addFenceRun(batch, colliders, 17, 6.9, 20, 6.9, 2.18, "chain");
+  // Low fences along the west and east avenue curbs.
+  addFenceRun(batch, colliders, -39.2, 8.8, -39.2, 11.5, 1.08, "low");
+  addFenceRun(batch, colliders, -39.2, 20.5, -39.2, 23, 1.08, "low");
+  addFenceRun(batch, colliders, 39.2, -11.5, 39.2, -8.8, 1.08, "low");
+  addFenceRun(batch, colliders, 39.2, -23, 39.2, -20.5, 1.08, "low");
+  gaps.push({ x: 16, z: 6.9 }, { x: -39.2, z: 16 }, { x: 39.2, z: -16 });
 
   const low = fences;
   low.push({
     id: "low-outpost",
     kind: "low",
-    x: -20.0,
-    z: -38.7,
+    x: -39.2,
+    z: 10.15,
     height: 1.08,
     jumpable: true,
-    approachX: -20.0,
-    approachZ: -40.1,
-    faceYaw: 0,
-    crossX: -20.0,
-    crossZ: -37.2,
+    approachX: -37.8,
+    approachZ: 10.15,
+    faceYaw: -Math.PI / 2,
+    crossX: -40.6,
+    crossZ: 10.15,
   });
   low.push({
     id: "chain-depot",
     kind: "chain",
-    x: 18.6,
-    z: -21.1,
+    x: 13.5,
+    z: 6.9,
     height: 2.18,
     jumpable: false,
-    approachX: 16.5,
-    approachZ: -21.1,
-    faceYaw: Math.PI / 2,
-    crossX: 20.4,
-    crossZ: -21.1,
+    approachX: 13.5,
+    approachZ: 5.4,
+    faceYaw: 0,
+    crossX: 13.5,
+    crossZ: 8.4,
   });
   low.push({
     id: "concrete-west",
     kind: "concrete",
-    x: -19.0,
-    z: -4.7,
+    x: -16,
+    z: -6.9,
     height: 1.18,
     jumpable: true,
-    approachX: -19.0,
-    approachZ: -6.2,
-    faceYaw: 0,
-    crossX: -19.0,
-    crossZ: -3.2,
+    approachX: -16,
+    approachZ: -5.4,
+    faceYaw: Math.PI,
+    crossX: -16,
+    crossZ: -8.4,
   });
 
+  // Propane tanks stand on sidewalks beside building side faces (never in front of doors or ladders) and
+  // in street lanes clear of forts. Counts are balanced between the Blue (z<0) and Red (z>0) halves.
   const tankSpots: Array<[TankAnchor["size"], number, number, string]> = [
-    ["small", -18.8, -21.8, "tank-shop-sw"],
-    ["small", 14.6, -29.4, "tank-guard-se"],
-    ["small", -27.2, 28.6, "tank-garage-nw"],
-    ["small", 30.4, 25.6, "tank-utility-ne"],
-    ["small", 9.4, -17.6, "tank-kiosk-east"],
-    ["small", -11.1, 17.8, "tank-kiosk-west"],
-    ["small", -28.4, -23.2, "tank-alley-west"],
-    ["small", 33.4, 11.2, "tank-fence-east"],
-    ["small", -34.8, -16.6, "tank-garage-west"],
-    ["small", 21.6, -25.8, "tank-depot-south"],
-    ["small", -12.8, 22.2, "tank-shelter-west"],
-    ["small", 15.4, 19.6, "tank-shelter-east"],
-    ["large", -34.3, 8.6, "tank-west-yard"],
-    ["large", 36.6, -8.8, "tank-east-yard"],
+    ["small", 12.5, 22.3, "tank-shop-sw"],
+    ["small", -19.5, 22.3, "tank-guard-se"],
+    ["small", 19.5, -22.3, "tank-garage-nw"],
+    ["small", -12.5, -22.3, "tank-utility-ne"],
+    ["small", 12.5, 53.6, "tank-kiosk-east"],
+    ["small", -19.5, -53.6, "tank-kiosk-west"],
+    ["small", 46.5, 22.4, "tank-alley-west"],
+    ["small", -46.5, -22.4, "tank-fence-east"],
+    ["small", 55.5, 9.6, "tank-garage-west"],
+    ["small", -55.5, -9.6, "tank-depot-south"],
+    ["small", 50.5, 41.8, "tank-shelter-west"],
+    ["small", -50.5, -41.8, "tank-shelter-east"],
+    ["large", -44.5, 4.5, "tank-west-yard"],
+    ["large", 44.5, -4.5, "tank-east-yard"],
     ["large", -12.4, 29.2, "tank-north-lane"],
-    ["large", 18.8, -38.6, "tank-south-lane"],
-    ["large", -32.5, 32.6, "tank-nw-block"],
-    ["large", 34.6, 33.8, "tank-ne-block"],
+    ["large", 12.4, -33.5, "tank-south-lane"],
+    ["large", -50, -28, "tank-nw-block"],
+    ["large", 50, 35, "tank-ne-block"],
   ];
   for (const [size, x, z, id] of tankSpots) {
     const radius = size === "large" ? 0.82 : 0.34;

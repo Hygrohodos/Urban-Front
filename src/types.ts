@@ -65,6 +65,10 @@ export interface BaseDef {
   z: number;
   radius: number;
   home: Faction | null;
+  /** Capture-platform height for elevated bases (crane tops). Defaults to the ground height. */
+  y?: number;
+  /** "none": the map builds this base's structure itself (crane tops). Default is the standard ground fort. */
+  fort?: "standard" | "none";
 }
 
 export interface PickupDef {

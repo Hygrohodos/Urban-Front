@@ -1,6 +1,8 @@
 import { SHOP_WEAPONS, UPGRADES, WEAPONS } from "./data";
 import { Game, type MatchStats } from "./game";
 import { loadSave, writeSave } from "./save";
+import { isMapId, MAPS } from "./maps";
+import type { MapId } from "./map";
 import type { SaveData, UpgradeId, WeaponId } from "./types";
 import "./style.css";
 
@@ -121,6 +123,30 @@ const duelBots = aiMatch ? duelParams.get("bots") !== "0" : duelParams.get("bots
 const duelRevives = duelParams.get("revives") === "1";
 const duelSpeed = Math.max(1, Math.min(8, Number(duelParams.get("speed") || (spectator ? 4 : 1)) || 1));
 
+// Pre-match choices: map and time of day. URL params (?map=docks&time=night) preselect them for tests.
+let chosenMap: MapId = isMapId(duelParams.get("map")) ? (duelParams.get("map") as MapId) : "residential";
+let chosenNight = duelParams.get("time") === "night" || duelParams.get("night") === "1";
+
+function refreshSetup(): void {
+  document.querySelectorAll<HTMLElement>("#map-select .seg-btn").forEach((btn) => btn.classList.toggle("on", btn.dataset.map === chosenMap));
+  document.querySelectorAll<HTMLElement>("#time-select .seg-btn").forEach((btn) => btn.classList.toggle("on", (btn.dataset.time === "night") === chosenNight));
+  const blurb = document.getElementById("map-blurb");
+  if (blurb) blurb.textContent = MAPS.find((m) => m.id === chosenMap)?.blurb ?? "";
+}
+document.querySelectorAll<HTMLElement>("#map-select .seg-btn").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    if (isMapId(btn.dataset.map)) chosenMap = btn.dataset.map;
+    refreshSetup();
+  }),
+);
+document.querySelectorAll<HTMLElement>("#time-select .seg-btn").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    chosenNight = btn.dataset.time === "night";
+    refreshSetup();
+  }),
+);
+refreshSetup();
+
 function deploy(): void {
   save = loadSave();
   show(menu, false);
@@ -137,6 +163,8 @@ function deploy(): void {
       bots: spectator ? duelBots : true,
       revives: ai3v3 ? duelRevives : true,
       simSpeed: spectator ? duelSpeed : 1,
+      map: chosenMap,
+      night: chosenNight,
     });
   } else {
     game.stop();
@@ -147,6 +175,8 @@ function deploy(): void {
       bots: spectator ? duelBots : true,
       revives: ai3v3 ? duelRevives : true,
       simSpeed: spectator ? duelSpeed : 1,
+      map: chosenMap,
+      night: chosenNight,
     });
   }
   game.start();
@@ -307,6 +337,10 @@ function api() {
     hurtCar: (id: string, n: number) => game?.hurtCar(id, n),
     blowTank: (id: string) => game?.blowTank(id),
     throwGrenade: () => game?.throwGrenade(),
+    useMortar: () => game?.useMortar() ?? false,
+    aimMortar: (x: number, z: number) => game?.aimMortarAt(x, z),
+    fireMortar: () => game?.fireMortarNow(),
+    leaveMortar: () => game?.leaveMortar(),
     setOverhead: (on: boolean) => game?.setOverhead(on),
     focusFight: (x: number, z: number) => game?.focusFight(x, z),
     getMatchReport: () => game?.getMatchReport() ?? null,

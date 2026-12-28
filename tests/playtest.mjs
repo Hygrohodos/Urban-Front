@@ -111,7 +111,7 @@ async function runViewport(browser, name, viewport, touch) {
   assert(state.bases.every((b) => (b.liveBots ?? 0) <= 3), `${name}: a base exceeded 3 live bots`);
 
   await page.evaluate(() => {
-    window.__UF__.teleport(-16, -7.4);
+    window.__UF__.teleport(-17, -4.9);
     window.__UF__.face(0);
   });
   await page.waitForTimeout(200);
@@ -125,7 +125,7 @@ async function runViewport(browser, name, viewport, touch) {
   assert(state.weapon === "shotgun", `${name}: shotgun not equipped, got ${state.weapon}`);
 
   await page.evaluate(() => {
-    window.__UF__.teleport(-10.8, -41.4);
+    window.__UF__.teleport(-3, -37.9);
     window.__UF__.face(0);
   });
   await page.waitForTimeout(200);

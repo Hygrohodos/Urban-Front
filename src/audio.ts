@@ -11,16 +11,16 @@ export class GameAudio {
     this.muted = muted;
   }
 
-  private tone(freq: number, dur: number, type: OscillatorType, gain: number, slide = 0): void {
-    if (this.muted) return;
+  private tone(freq: number, dur: number, type: OscillatorType, gain: number, slide = 0, delay = 0): void {
+    if (this.muted || gain <= 0.0005) return;
     this.unlock();
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t);
-    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+    if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), t + dur);
     g.gain.setValueAtTime(gain, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(g).connect(this.ctx.destination);
@@ -28,11 +28,11 @@ export class GameAudio {
     osc.stop(t + dur + 0.02);
   }
 
-  private noise(dur: number, gain: number, hp = 400, lp = 2400): void {
-    if (this.muted) return;
+  private noise(dur: number, gain: number, hp = 400, lp = 2400, delay = 0): void {
+    if (this.muted || gain <= 0.0005) return;
     this.unlock();
     if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    const t = this.ctx.currentTime + delay;
     const buffer = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
@@ -48,35 +48,84 @@ export class GameAudio {
     src.start(t);
   }
 
-  gun(kind: string): void {
-    if (kind === "shotgun") {
-      this.noise(0.16, 0.22, 200, 1800);
-      this.tone(90, 0.12, "sawtooth", 0.05, -40);
-    } else if (kind === "sniper") {
-      this.noise(0.12, 0.18, 600, 3200);
-      this.tone(180, 0.16, "square", 0.04, -80);
-    } else if (kind === "lmg") {
-      this.noise(0.06, 0.12, 500, 2600);
-      this.tone(140, 0.05, "square", 0.03);
-    } else if (kind === "rocket") {
-      this.noise(0.22, 0.16, 150, 900);
-      this.tone(70, 0.2, "sawtooth", 0.05, 40);
-    } else if (kind === "sidearm") {
-      this.noise(0.07, 0.12, 700, 2800);
-      this.tone(220, 0.06, "square", 0.03, -60);
-    } else {
-      this.noise(0.08, 0.14, 450, 2400);
-      this.tone(160, 0.07, "square", 0.035, -50);
+  /** Distinct firing profile per weapon. `vol` (0..1) scales loudness for distance. */
+  gun(kind: string, vol = 1): void {
+    const v = Math.max(0, Math.min(1, vol));
+    if (v <= 0.02) return;
+    switch (kind) {
+      case "shotgun":
+        this.noise(0.2, 0.26 * v, 160, 1600);
+        this.tone(80, 0.16, "sawtooth", 0.07 * v, -35);
+        this.noise(0.08, 0.1 * v, 1200, 3600, 0.17); // pump tail
+        break;
+      case "sniper":
+        this.noise(0.1, 0.2 * v, 900, 4200);
+        this.tone(210, 0.2, "square", 0.045 * v, -120);
+        this.noise(0.5, 0.06 * v, 120, 700, 0.06); // long crack echo
+        break;
+      case "lmg":
+        this.noise(0.06, 0.13 * v, 400, 2200);
+        this.tone(110, 0.06, "square", 0.04 * v, -30);
+        break;
+      case "rocket":
+        this.noise(0.3, 0.18 * v, 120, 800);
+        this.tone(64, 0.28, "sawtooth", 0.06 * v, 50);
+        break;
+      case "sidearm":
+        this.noise(0.06, 0.12 * v, 900, 3200);
+        this.tone(260, 0.05, "square", 0.03 * v, -90);
+        break;
+      case "burst":
+        this.noise(0.05, 0.13 * v, 700, 3000);
+        this.tone(190, 0.05, "triangle", 0.04 * v, -60);
+        break;
+      case "carbine":
+        this.noise(0.07, 0.13 * v, 600, 2800);
+        this.tone(175, 0.06, "square", 0.035 * v, -55);
+        break;
+      default: // rifle
+        this.noise(0.09, 0.15 * v, 380, 2200);
+        this.tone(140, 0.08, "square", 0.04 * v, -45);
     }
   }
 
-  explosion(): void {
-    this.noise(0.4, 0.28, 80, 700);
-    this.tone(60, 0.35, "sawtooth", 0.08, -20);
+  /** Heavy explosion with a low rumble tail. `vol` (0..1) scales with distance, `size` with blast radius. */
+  explosion(vol = 1, size = 1): void {
+    const v = Math.max(0, Math.min(1, vol));
+    if (v <= 0.02) return;
+    const tail = Math.min(1.6, Math.max(0.6, size));
+    this.noise(0.45, 0.3 * v, 80, 800);
+    this.tone(58, 0.4, "sawtooth", 0.09 * v, -20);
+    this.tone(40, 0.9 * tail, "sine", 0.16 * v, -8); // sub rumble
+    this.noise(0.9 * tail, 0.12 * v, 30, 220, 0.08); // rolling tail
+  }
+
+  /** Incoming shell whistle: a falling tone lasting `duration` seconds. */
+  mortarWhistle(duration: number, vol = 1): void {
+    const v = Math.max(0, Math.min(1, vol));
+    if (v <= 0.02 || duration <= 0.1) return;
+    this.tone(1500, duration, "sine", 0.05 * v, -1000);
+    this.tone(1520, duration, "triangle", 0.02 * v, -1020, 0.02);
+  }
+
+  footstep(sprint = false, crouch = false): void {
+    const g = crouch ? 0.025 : sprint ? 0.07 : 0.05;
+    this.noise(0.05, g, 120, 520);
+    this.tone(sprint ? 95 : 80, 0.05, "sine", g * 0.7, -25);
   }
 
   hit(): void {
     this.tone(880, 0.05, "square", 0.04);
+  }
+
+  headshot(): void {
+    this.tone(1560, 0.07, "triangle", 0.07);
+    this.tone(2100, 0.1, "sine", 0.05, 0, 0.035);
+  }
+
+  killConfirm(): void {
+    this.tone(660, 0.07, "square", 0.04);
+    this.tone(990, 0.1, "square", 0.04, 0, 0.06);
   }
 
   pickup(kind: string): void {
@@ -101,6 +150,23 @@ export class GameAudio {
   alarm(): void {
     this.tone(740, 0.18, "square", 0.04);
     this.tone(560, 0.18, "square", 0.035);
+  }
+
+  baseLost(): void {
+    this.tone(523, 0.16, "sawtooth", 0.05);
+    this.tone(392, 0.2, "sawtooth", 0.05, 0, 0.14);
+    this.tone(294, 0.3, "sawtooth", 0.05, 0, 0.3);
+  }
+
+  streak(): void {
+    this.tone(440, 0.09, "triangle", 0.05);
+    this.tone(660, 0.09, "triangle", 0.05, 0, 0.09);
+    this.tone(880, 0.18, "triangle", 0.05, 0, 0.18);
+  }
+
+  uavPing(): void {
+    this.tone(1200, 0.5, "sine", 0.04, -700);
+    this.tone(900, 0.5, "sine", 0.03, -500, 0.25);
   }
 
   ui(): void {
