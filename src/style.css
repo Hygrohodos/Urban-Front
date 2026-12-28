@@ -212,6 +212,76 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 }
 .damage-vignette.on { box-shadow: inset 0 0 90px rgba(180, 20, 20, 0.55); }
 
+.hitmarker.head { border-color: #ffd35a; width: 30px; height: 30px; margin: -15px 0 0 -15px; box-shadow: 0 0 10px rgba(255, 200, 70, 0.8); }
+.crosshair { transition: transform 0.12s ease-out; }
+.crosshair.ads { transform: scale(0.6); }
+
+.scope {
+  position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background:
+    linear-gradient(#000, #000) center / 1px 100% no-repeat,
+    linear-gradient(#000, #000) center / 100% 1px no-repeat,
+    radial-gradient(circle at center, transparent 0, transparent 30vmin, rgba(0, 0, 0, 0.94) 30.6vmin);
+}
+
+.protect-shimmer {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.2s linear;
+  box-shadow: inset 0 0 70px rgba(130, 210, 255, 0.5);
+}
+.protect-shimmer.on { opacity: 1; animation: shimmer 0.5s ease-in-out infinite alternate; }
+@keyframes shimmer { from { filter: brightness(0.75); } to { filter: brightness(1.3); } }
+
+.damage-arcs {
+  position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none;
+}
+.dmg-arc {
+  position: absolute; left: -84px; top: -84px; width: 168px; height: 168px; border-radius: 50%;
+  border: 7px solid transparent; border-top-color: rgba(235, 40, 40, 0.9);
+  box-sizing: border-box; opacity: 0; filter: drop-shadow(0 0 4px rgba(255, 0, 0, 0.7));
+  clip-path: polygon(14% 0, 86% 0, 86% 30%, 14% 30%);
+}
+
+.alert-banner {
+  position: absolute; left: 50%; top: calc(104px + var(--safe-top)); transform: translateX(-50%);
+  z-index: 6; pointer-events: none; max-width: calc(100% - 24px);
+  padding: 6px 14px; border-radius: 999px; white-space: nowrap;
+  background: rgba(12, 16, 22, 0.78); border: 1px solid rgba(226, 177, 90, 0.8);
+  color: #ffe9bd; font-size: 13px; font-weight: 800; letter-spacing: 0.08em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); animation: alertIn 0.2s ease-out;
+}
+@keyframes alertIn { from { opacity: 0; transform: translate(-50%, -8px); } }
+
+.tactical-left {
+  position: absolute; left: calc(8px + var(--safe-left)); top: calc(96px + var(--safe-top));
+  display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none;
+}
+.squad-strip { display: flex; gap: 4px; }
+.pill {
+  pointer-events: auto; min-height: 26px; padding: 0 8px; border-radius: 99px;
+  border: 1px solid var(--line); background: rgba(8, 12, 16, 0.62); color: #e7eef6;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.06em; cursor: pointer;
+}
+.pill em { font-style: normal; margin-left: 4px; color: var(--amber); font-size: 9px; }
+.pill.on { border-color: var(--blue); background: rgba(61, 139, 253, 0.35); }
+.pill.streak.ready { border-color: var(--amber); background: rgba(226, 177, 90, 0.85); color: #1a1408; animation: pulse 1s ease-in-out infinite alternate; }
+@keyframes pulse { to { filter: brightness(1.25); } }
+.streak-row { display: flex; align-items: center; gap: 6px; }
+.streak-count { font-size: 10px; font-weight: 800; letter-spacing: 0.08em; color: var(--amber); text-shadow: 0 1px 4px #000; }
+.killfeed { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.feed-row {
+  padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; white-space: nowrap;
+  background: rgba(8, 12, 16, 0.55); border-left: 3px solid #d5dde6; text-shadow: 0 1px 3px #000;
+  transition: opacity 0.9s linear;
+}
+.feed-row.blue { border-left-color: var(--blue); }
+.feed-row.red { border-left-color: var(--red); }
+.feed-row.fade { opacity: 0; }
+
+.touch-btn.ads {
+  position: absolute; right: calc(148px + var(--safe-right)); bottom: calc(140px + var(--safe-bottom));
+  width: 64px; height: 40px;
+}
+
 .touch { position: absolute; inset: 0; }
 .stick-zone {
   position: absolute; left: 0; bottom: 0; width: 46%; height: 58%;
@@ -321,6 +391,12 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .touch-btn.reload { height: 32px; }
   .touch-btn.fire { right: calc(124px + var(--safe-right)); bottom: 58px; height: 46px; }
   .touch-btn.jump { right: calc(124px + var(--safe-right)); bottom: 10px; }
+  .touch-btn.ads { right: calc(124px + var(--safe-right)); bottom: 112px; height: 34px; }
+  .tactical-left { top: calc(64px + var(--safe-top)); gap: 3px; }
+  .pill { min-height: 22px; padding: 0 6px; font-size: 9px; }
+  .feed-row { font-size: 10px; padding: 1px 6px; }
+  .alert-banner { top: calc(54px + var(--safe-top)); font-size: 11px; padding: 4px 10px; }
+  .dmg-arc { left: -66px; top: -66px; width: 132px; height: 132px; }
   .touch-btn.view-toggle { right: calc(108px + var(--safe-right)); top: 6px; }
   .action-btn { bottom: 12px; min-height: 40px; }
   .capture-hud { top: 62%; }
