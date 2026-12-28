@@ -9,6 +9,34 @@ const check = (ok, msg) => {
 
 try {
   const { buildMap } = await server.ssrLoadModule("/src/maps/index.ts");
+  const THREE = await server.ssrLoadModule("three");
+  const { AiTraversal, glideSpeed, CHUTE_GLIDE_MIN, CHUTE_GLIDE_MAX } = await server.ssrLoadModule("/src/systems/traversal.ts");
+
+  // AI traversal: ladder, zipline and parachute poses end exactly at their destination, canopy is cleaned up.
+  {
+    const scene = new THREE.Scene();
+    const travel = new AiTraversal(scene);
+    travel.startLadder(1, [{ x: 0, y: 0, z: 0 }, { x: 0, y: 5, z: 1 }, { x: 0, y: 10, z: 3 }]);
+    let pose = null;
+    for (let i = 0; i < 400 && !(pose && pose.done); i++) pose = travel.advance(1, 0.05);
+    check(pose && pose.done && pose.y === 10 && pose.z === 3, "traversal: ladder does not end on the deck");
+    travel.startZip(2, [{ x: 0, y: 11, z: 0 }, { x: 20, y: 10, z: 0 }]);
+    pose = null;
+    for (let i = 0; i < 400 && !(pose && pose.done); i++) pose = travel.advance(2, 0.05);
+    check(pose && pose.done && pose.x === 20, "traversal: zipline does not reach the far station");
+    travel.startChute(3, { x: 0, y: 10, z: 0 }, { x: 6, y: 4, z: -22 });
+    check(scene.children.length === 1, "traversal: canopy not added");
+    let minY = 99;
+    pose = null;
+    for (let i = 0; i < 600 && !(pose && pose.done); i++) {
+      pose = travel.advance(3, 0.05);
+      minY = Math.min(minY, pose.y);
+      check(pose.y <= 10.001 && pose.y >= 3.999, "traversal: chute leaves the 10..4 height band");
+    }
+    check(pose && pose.done && pose.y === 4 && pose.z === -22, "traversal: chute does not land on the ship deck");
+    check(scene.children.length === 0, "traversal: canopy not removed after landing");
+    check(glideSpeed(-1) === CHUTE_GLIDE_MIN && glideSpeed(1) === CHUTE_GLIDE_MAX, "traversal: glide speed range");
+  }
   const inBox = (x, z, c, pad = 0) => x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 

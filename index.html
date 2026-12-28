@@ -30,6 +30,24 @@
             <div><span>Coins</span><strong id="menu-coins">0</strong></div>
             <div><span>Loadout</span><strong id="menu-loadout">Service Rifle</strong></div>
           </div>
+          <div class="match-setup" id="match-setup">
+            <div class="setup-row" role="radiogroup" aria-label="Map">
+              <span class="setup-label">Map</span>
+              <div class="seg" id="map-select">
+                <button type="button" class="seg-btn on" data-map="residential">Residential Block</button>
+                <button type="button" class="seg-btn" data-map="mainstreet">Main Street</button>
+                <button type="button" class="seg-btn" data-map="docks">Shipping Docks</button>
+              </div>
+            </div>
+            <div class="setup-row" role="radiogroup" aria-label="Time of day">
+              <span class="setup-label">Time</span>
+              <div class="seg" id="time-select">
+                <button type="button" class="seg-btn on" data-time="day">Day</button>
+                <button type="button" class="seg-btn" data-time="night">Night</button>
+              </div>
+            </div>
+            <p class="fine" id="map-blurb">Balanced street grid, 7 bases, HQ mortars</p>
+          </div>
           <div class="menu-actions">
             <button id="btn-deploy" class="btn primary" type="button">Deploy</button>
             <button id="btn-armory" class="btn" type="button">Armory</button>

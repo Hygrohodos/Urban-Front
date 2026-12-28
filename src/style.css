@@ -64,6 +64,21 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 }
 .menu-stats span, .coin-pill span { display: block; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
 .menu-actions { flex-wrap: wrap; margin-top: 8px; }
+.match-setup { margin: 4px 0 10px; display: grid; gap: 8px; }
+.setup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.setup-label { min-width: 38px; color: var(--muted); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg-btn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.seg-btn.on { background: rgba(61, 139, 253, 0.35); border-color: #3d8bfd; }
 
 .btn {
   border: 1px solid var(--line);

@@ -3,7 +3,10 @@ import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
 import { PICKUP_LABEL, WEAPONS } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
-import { buildCity, ONE_STORY_HEIGHT, type CityMap } from "./map";
+import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
+import { buildMap } from "./maps";
+import { AiTraversal, CHUTE_FALL, glideSpeed, makeCanopy, ZIP_SPEED } from "./systems/traversal";
+import { LampRig, timeOfDay } from "./world/lights";
 import {
   MORTAR_BLAST_DAMAGE,
   MORTAR_BLAST_RADIUS,
@@ -41,6 +44,8 @@ export interface GameOptions {
   bots?: boolean;
   simSpeed?: number;
   revives?: boolean;
+  map?: MapId;
+  night?: boolean;
 }
 
 export interface TeamScore {
@@ -578,6 +583,22 @@ export class Game {
   private uavReady = false;
   private dropReady = false;
   private uavUntil = 0;
+  private mapId: MapId = "residential";
+  private night = false;
+  private lampRig: LampRig | null = null;
+  private flashLight: THREE.PointLight | null = null;
+  private flashLife = 0;
+  private aiTravel!: AiTraversal;
+  private aiHops = new Map<number, number>();
+  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number }>();
+  private inTravelSteer = false;
+  private ladderIntent = new Map<number, { baseId: string; t: number }>();
+  /** Parachute state for the player. */
+  private chuteEquipped = false;
+  private chuteOpen = false;
+  private chuteMesh: THREE.Group | null = null;
+  private peakY = 0;
+  private zipRide: { zip: number; reverse: boolean; t: number; dur: number } | null = null;
   private alertTimer = 0;
   private baseWatch = new Map<string, { contested: boolean; attacked: boolean }>();
 
@@ -599,17 +620,26 @@ export class Game {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.scene.background = new THREE.Color(0x7f96ad);
-    this.scene.fog = new THREE.Fog(0x8ea0b0, 55, 145);
-    this.city = buildCity();
+    this.mapId = options.map ?? "residential";
+    this.night = options.night === true;
+    const tod = timeOfDay(this.night);
+    this.scene.background = new THREE.Color(tod.background);
+    this.scene.fog = new THREE.Fog(tod.fog, tod.fogNear, tod.fogFar);
+    this.city = buildMap(this.mapId, this.night);
     indexColliders(this.city.colliders);
     this.scene.add(this.city.group);
+    this.aiTravel = new AiTraversal(this.scene);
     this.sky = this.makeSky();
     this.scene.add(this.sky);
-    this.scene.add(new THREE.HemisphereLight(0xe7f0fa, 0x6a5a48, 1.25));
-    const sun = new THREE.DirectionalLight(0xfff1d6, 1.35);
+    this.scene.add(new THREE.HemisphereLight(tod.hemiSky, tod.hemiGround, tod.hemiIntensity));
+    const sun = new THREE.DirectionalLight(tod.sun, tod.sunIntensity);
     sun.position.set(30, 50, -20);
     this.scene.add(sun);
+    if (this.night) {
+      this.lampRig = new LampRig(this.scene, this.city.lamps);
+      this.flashLight = new THREE.PointLight(0xffd9a0, 0, 26, 1.5);
+      this.scene.add(this.flashLight);
+    }
     this.camera.add(this.viewmodel);
     this.scene.add(this.camera);
     this.viewmodel.visible = false;
@@ -726,6 +756,8 @@ export class Game {
       })),
       mannedTurret: this.mannedTurret?.id ?? null,
       mortars: this.mortarSnapshot(),
+      map: { id: this.mapId, night: this.night, lamps: this.city.lamps.length },
+      chute: { equipped: this.chuteEquipped, open: this.chuteOpen, zip: Boolean(this.zipRide) },
       grenades: this.grenadeCount,
       grenadeRadius: 0.19,
       liveGrenades: this.grenadesLive.map((nade) => ({
@@ -1043,11 +1075,22 @@ export class Game {
     canvas.height = 64;
     const ctx = canvas.getContext("2d")!;
     const grad = ctx.createLinearGradient(0, 0, 0, 64);
-    grad.addColorStop(0, "#4d6f96");
-    grad.addColorStop(0.48, "#d7b48a");
-    grad.addColorStop(1, "#8aa0b2");
+    if (this.night) {
+      grad.addColorStop(0, "#04060e");
+      grad.addColorStop(0.5, "#0d1630");
+      grad.addColorStop(1, "#141c2c");
+    } else {
+      grad.addColorStop(0, "#4d6f96");
+      grad.addColorStop(0.48, "#d7b48a");
+      grad.addColorStop(1, "#8aa0b2");
+    }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 64);
+    if (this.night) {
+      // Stars.
+      ctx.fillStyle = "#cfd8ff";
+      for (let i = 0; i < 9; i++) ctx.fillRect((i * 7) % 16, (i * 11) % 28, 1, 1);
+    }
     const tex = new THREE.CanvasTexture(canvas);
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(160, 16, 12),
@@ -1166,6 +1209,9 @@ export class Game {
     this.climbQueued = false;
     this.mantle = null;
     this.ladder = null;
+    this.aiTravel.clear();
+    this.aiWalk.clear();
+    this.aiHops.clear();
     this.sprinting = false;
     this.jumpPeak = 0;
     this.trackingJump = false;
@@ -1178,28 +1224,28 @@ export class Game {
     const maxHp = COMMANDER_HP + this.save.upgrades.health * 12;
     const maxShield = this.save.upgrades.shield * 10;
     if (this.ai3v3) {
-      this.player = this.spawnActor("commander", "blue", -3.2, -43.4, COMMANDER_HP, 40);
+      this.player = this.spawnAtHome("commander", "blue", -3.2, COMMANDER_HP, 40);
       this.player.speed = 5.4;
       this.player.label = "Blue 1";
-      this.extraCommanders.push(this.spawnActor("commander", "blue", 0, -43.4, COMMANDER_HP, 40));
-      this.extraCommanders.push(this.spawnActor("commander", "blue", 3.2, -43.4, COMMANDER_HP, 40));
+      this.extraCommanders.push(this.spawnAtHome("commander", "blue", 0, COMMANDER_HP, 40));
+      this.extraCommanders.push(this.spawnAtHome("commander", "blue", 3.2, COMMANDER_HP, 40));
       this.extraCommanders[0].label = "Blue 2";
       this.extraCommanders[1].label = "Blue 3";
-      this.commander = this.spawnActor("commander", "red", -3.2, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", -3.2, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red 1";
-      const red2 = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
-      const red3 = this.spawnActor("commander", "red", 3.2, 43.4, COMMANDER_HP, 40);
+      const red2 = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
+      const red3 = this.spawnAtHome("commander", "red", 3.2, COMMANDER_HP, 40);
       red2.label = "Red 2";
       red3.label = "Red 3";
       this.extraCommanders.push(red2, red3);
       for (const unit of this.extraCommanders) unit.speed = 5.4;
       this.log("start", "3v3 started. Three Blue commanders vs three Red commanders. No bots, no revives.");
     } else if (this.aiDuel || this.aiMatch) {
-      this.player = this.spawnActor("commander", "blue", 0, -43.4, COMMANDER_HP, 40);
+      this.player = this.spawnAtHome("commander", "blue", 0, COMMANDER_HP, 40);
       this.player.speed = 5.4;
       this.player.label = "Blue";
-      this.commander = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red";
       this.log(
@@ -1209,13 +1255,14 @@ export class Game {
           : "AI duel started. Blue commander vs Red commander. Soldier bots disabled.",
       );
     } else {
-      this.player = this.spawnActor("player", "blue", 0, -43.4, maxHp, maxShield);
+      this.player = this.spawnAtHome("player", "blue", 0, maxHp, maxShield);
       this.player.label = "You";
-      this.commander = this.spawnActor("commander", "red", 0, 43.4, COMMANDER_HP, 40);
+      this.commander = this.spawnAtHome("commander", "red", 0, COMMANDER_HP, 40);
       this.commander.speed = 5.4;
       this.commander.label = "Red";
     }
 
+    this.grantSpawnChute();
     const primary = WEAPONS[this.save.loadout];
     this.weapons = [
       { id: primary.id, mag: primary.mag, reserve: primary.reserve },
@@ -1804,6 +1851,11 @@ export class Game {
     if (this.alertTimer > 0) {
       this.alertTimer -= dt;
       if (this.alertTimer <= 0) $("alert-banner").classList.add("hidden");
+    }
+    if (this.lampRig) this.lampRig.update(dt, this.camera.position.x, this.camera.position.z);
+    if (this.flashLight) {
+      this.flashLife = Math.max(0, this.flashLife - dt);
+      this.flashLight.intensity = this.flashLife > 0 ? 5.5 * (this.flashLife / 0.07) : 0;
     }
     this.updateSquad();
     this.updateProtection();
@@ -2587,6 +2639,7 @@ export class Game {
     this.grounded = true;
     this.ladder = null;
     this.mantle = null;
+    this.grantSpawnChute();
     this.exitTurret();
     this.spawnChoice = null;
     this.spawnPickerKey = "";
@@ -4135,6 +4188,7 @@ export class Game {
   }
 
   private commanderRoute(actor: Actor): { x: number; z: number } {
+    this.redirectElevatedGoal(actor);
     const approach = this.fortApproach(actor);
     if (approach) return approach;
     const navNow = this.nav.get(actor.id);
@@ -4216,8 +4270,143 @@ export class Game {
     this.progress.set(actor.id, { x: actor.x, z: actor.z, t: this.time });
   }
 
+  /** Ground actors heading for a crane-top base route to its ladder foot first (AI ladder use). */
+  private redirectElevatedGoal(actor: Actor): void {
+    if (!this.city.craneRoutes.length || actor.y > 2 || this.aiTravel.busy(actor.id)) return;
+    for (const route of this.city.craneRoutes) {
+      const base = this.bases.find((b) => b.def.id === route.baseId);
+      if (!base || base.owner === actor.faction) continue;
+      if (Math.hypot(actor.goalX - base.def.x, actor.goalZ - base.def.z) < base.def.radius + 2.5) {
+        actor.goalX = route.approachX;
+        actor.goalZ = route.approachZ;
+        this.ladderIntent.set(actor.id, { baseId: route.baseId, t: this.time });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Scripted traversals for bots and commanders: ladders up cranes, ziplines between cranes, parachute drops
+   * to the ship, dock and yard. Returns true while the actor is under traversal control.
+   */
+  private driveTraversal(actor: Actor, dt: number): boolean {
+    if (this.inTravelSteer || (!this.city.craneRoutes.length && !this.city.dropPoints.length)) return false;
+    const pose = this.aiTravel.advance(actor.id, dt);
+    if (pose) {
+      actor.x = pose.x;
+      actor.y = pose.y;
+      actor.z = pose.z;
+      if (pose.done) {
+        this.aiTravel.hold(actor.id, this.time + (pose.kind === "ladder" ? 0.5 : 2.2));
+        this.aiWalk.delete(actor.id);
+        if (pose.kind === "zip") this.aiHops.set(actor.id, (this.aiHops.get(actor.id) ?? 0) + 1);
+        else if (pose.kind === "chute") this.aiHops.set(actor.id, 0);
+      }
+      this.place(actor);
+      return true;
+    }
+    if (!this.aiTravel.ready(actor.id, this.time)) return false;
+
+    if (actor.y > 6) {
+      // Attackers on a crane they do not own stay to capture it.
+      const crane = this.bases.find((b) => (b.def.y ?? 0) > 6 && Math.hypot(actor.x - b.def.x, actor.z - b.def.z) < b.def.radius + 1.5);
+      if (crane && crane.owner !== actor.faction) return false;
+      let walk = this.aiWalk.get(actor.id);
+      if (!walk) {
+        walk = this.chooseDeckExit(actor) ?? undefined;
+        if (!walk) return false;
+        this.aiWalk.set(actor.id, walk);
+      }
+      if (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6) {
+        this.launchFromDeck(actor, walk);
+        return this.aiTravel.busy(actor.id);
+      }
+      const goalX = actor.goalX;
+      const goalZ = actor.goalZ;
+      actor.goalX = walk.x;
+      actor.goalZ = walk.z;
+      this.inTravelSteer = true;
+      this.steer(actor, dt, 1.15);
+      this.inTravelSteer = false;
+      actor.goalX = goalX;
+      actor.goalZ = goalZ;
+      return true;
+    }
+
+    const intent = this.ladderIntent.get(actor.id);
+    if (actor.y < 2 && intent && this.time - intent.t < 0.8) {
+      const route = this.city.craneRoutes.find((r) => r.baseId === intent.baseId);
+      if (route && Math.hypot(actor.x - route.approachX, actor.z - route.approachZ) < 1.6) {
+        this.aiTravel.startLadder(actor.id, [{ x: actor.x, y: actor.y, z: actor.z }, ...route.path]);
+        this.ladderIntent.delete(actor.id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number } | null {
+    const hops = this.aiHops.get(actor.id) ?? 0;
+    const roll = (actor.id * 37 + Math.floor(this.time / 3)) % 100;
+    let station: ZipStation | null = null;
+    let stationD = 18;
+    for (const st of this.city.zipStations) {
+      if (Math.abs(st.y - actor.y) > 1.5) continue;
+      const d = Math.hypot(st.x - actor.x, st.z - actor.z);
+      if (d < stationD) {
+        stationD = d;
+        station = st;
+      }
+    }
+    if (station && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    let best = -1;
+    let bestD = 40;
+    this.city.dropPoints.forEach((dp, i) => {
+      if (Math.abs(dp.y - actor.y) > 1.5) return;
+      const d = Math.hypot(dp.x - actor.x, dp.z - actor.z);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    if (best < 0) return null;
+    const dp = this.city.dropPoints[best];
+    return { x: dp.x, z: dp.z, t: this.time, kind: "chute", dp: best };
+  }
+
+  private launchFromDeck(actor: Actor, walk: { kind: "zip" | "chute"; station?: ZipStation; dp?: number }): void {
+    if (walk.kind === "zip" && walk.station) {
+      const zip = this.city.zips.find((z) => z.id === walk.station!.zipId);
+      const dest = this.city.zipStations.find((s) => s.zipId === walk.station!.zipId && s.end !== walk.station!.end);
+      if (zip && dest) {
+        const fromA = walk.station.end === "a";
+        const start = { x: fromA ? zip.ax : zip.bx, y: (fromA ? zip.ay : zip.by) - 1.7, z: fromA ? zip.az : zip.bz };
+        const end = { x: fromA ? zip.bx : zip.ax, y: (fromA ? zip.by : zip.ay) - 1.7, z: fromA ? zip.bz : zip.az };
+        this.aiTravel.startZip(actor.id, [{ x: actor.x, y: actor.y, z: actor.z }, start, end, { x: dest.x, y: dest.y, z: dest.z }]);
+        return;
+      }
+    }
+    const dp = walk.dp !== undefined ? this.city.dropPoints[walk.dp] : null;
+    if (!dp) {
+      this.aiWalk.delete(actor.id);
+      return;
+    }
+    // Aim for the landing nearest a base the actor's side does not hold, alternating between actors.
+    const hostile = this.bases.filter((b) => b.owner !== actor.faction);
+    const ranked = dp.landings
+      .map((l) => ({ l, d: Math.min(...hostile.map((b) => Math.hypot(b.def.x - l.x, b.def.z - l.z)), 999) }))
+      .sort((a, b) => a.d - b.d);
+    const pick = ranked[actor.id % 5 === 0 && ranked.length > 1 ? 1 : 0].l;
+    const jitterX = ((actor.id * 13) % 7) - 3;
+    const jitterZ = ((actor.id * 29) % 7) - 3;
+    const lx = pick.x + jitterX * 0.5;
+    const lz = pick.z + jitterZ * 0.5;
+    this.aiTravel.startChute(actor.id, { x: actor.x, y: actor.y, z: actor.z }, { x: lx, y: this.city.groundHeight(lx, lz), z: lz });
+  }
+
   private steer(actor: Actor, dt: number, scale: number): void {
     if (this.aiFrozen && actor.kind !== "player") return;
+    if (actor.kind !== "player" && this.driveTraversal(actor, dt)) return;
     const dx = actor.goalX - actor.x;
     const dz = actor.goalZ - actor.z;
     const dist = Math.hypot(dx, dz);
@@ -4349,7 +4538,7 @@ export class Game {
     let bestD = 0.85;
     for (const ladder of this.city.ladders) {
       const d = Math.hypot(this.player.x - ladder.x, this.player.z - ladder.z);
-      if (d < bestD && this.player.y < ladder.top + 0.4) {
+      if (d < bestD && this.player.y < ladder.top + 0.4 && this.player.y > ladder.bottom - 0.7) {
         bestD = d;
         best = ladder;
       }
@@ -4362,6 +4551,18 @@ export class Game {
     const climb = this.climbQueued;
     this.jumpQueued = false;
     this.climbQueued = false;
+
+    if (this.zipRide) {
+      if (jump) {
+        // Let go of the handle: fall (the parachute opens after a story).
+        this.zipRide = null;
+        this.grounded = false;
+        this.vy = 0;
+        this.peakY = this.player.y;
+      } else if (this.updateZipRide(dt)) {
+        return;
+      }
+    }
 
     if (this.mantle) {
       this.mantle.t += dt / 0.32;
@@ -4400,7 +4601,7 @@ export class Game {
           this.ladder = null;
           this.grounded = true;
         } else if (this.player.y <= this.ladder.bottom + 0.02 && climbInput < -0.1) {
-          this.player.y = this.supportHeight(this.player.x, this.player.z, 0.2);
+          this.player.y = this.supportHeight(this.player.x, this.player.z, this.ladder.bottom + 0.2);
           this.ladder = null;
           this.grounded = true;
         } else {
@@ -4447,7 +4648,19 @@ export class Game {
       this.jumpPeak = 0;
     }
 
-    const speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    // Parachute: auto-deploys after falling further than one story; glide forward along the camera heading.
+    if (this.grounded) this.peakY = this.player.y;
+    else this.peakY = Math.max(this.peakY, this.player.y);
+    if (!this.chuteOpen && this.chuteEquipped && !this.grounded && this.vy < 0 && this.peakY - this.player.y > ONE_STORY_HEIGHT) {
+      this.openChute();
+    }
+    if (this.chuteOpen && (jump || this.grounded)) this.closeChute();
+    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    if (this.chuteOpen) {
+      speed = glideSpeed(-iz);
+      ix *= 0.6;
+      iz = -1;
+    }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
     const mx = (ix * cos - iz * sin) * speed * dt;
@@ -4458,7 +4671,12 @@ export class Game {
     const sdt = dt / steps;
     for (let i = 0; i < steps; i++) {
       if (!this.grounded) {
-        this.vy -= GRAVITY * sdt;
+        if (this.chuteOpen) {
+          // Smooth controlled descent: ease the fall speed toward a steady sink rate.
+          this.vy += (-CHUTE_FALL - this.vy) * Math.min(1, 4.5 * sdt);
+        } else {
+          this.vy -= GRAVITY * sdt;
+        }
         this.player.y += this.vy * sdt;
       }
       const support = this.supportHeight(this.player.x, this.player.z, this.player.y);
@@ -4483,7 +4701,103 @@ export class Game {
       this.vy = 0;
       this.grounded = true;
     }
+    if (this.chuteOpen && this.grounded) this.closeChute();
+    if (this.chuteMesh) {
+      this.chuteMesh.position.set(this.player.x, this.player.y, this.player.z);
+      this.chuteMesh.rotation.y = this.yaw;
+      this.chuteMesh.visible = !this.firstPerson;
+    }
     this.place(this.player);
+  }
+
+  /** Spawning on a crane top comes with a parachute; any other spawn clears it. Also resets zipline state. */
+  /** Match start position: beside the HQ. The residential map starts just outside the HQ fort. */
+  private spawnAtHome(kind: "player" | "commander", faction: "blue" | "red", dx: number, hp: number, shield: number): Actor {
+    if (this.mapId === "residential") return this.spawnActor(kind, faction, dx, faction === "blue" ? -43.4 : 43.4, hp, shield);
+    const hq = this.city.bases.find((b) => b.home === faction);
+    return this.spawnActor(kind, faction, (hq?.x ?? 0) + dx * 0.6, hq?.z ?? 0, hp, shield);
+  }
+
+  private grantSpawnChute(): void {
+    this.closeChute();
+    this.zipRide = null;
+    this.chuteEquipped = this.city.chuteStations.length > 0 && this.player.y > 6;
+    this.peakY = this.player.y;
+  }
+
+  private openChute(): void {
+    this.chuteOpen = true;
+    this.chuteMesh = makeCanopy(0xd8742a);
+    this.scene.add(this.chuteMesh);
+    this.audio.ui();
+    this.floater("PARACHUTE DEPLOYED");
+  }
+
+  private closeChute(): void {
+    this.chuteOpen = false;
+    if (this.chuteMesh) this.scene.remove(this.chuteMesh);
+    this.chuteMesh = null;
+  }
+
+  private zipStationNear(): ZipStation | null {
+    if (!this.player?.alive) return null;
+    let best: ZipStation | null = null;
+    let bestD = 1.9;
+    for (const station of this.city.zipStations) {
+      if (Math.abs(this.player.y - station.y) > 1.2) continue;
+      const d = Math.hypot(station.x - this.player.x, station.z - this.player.z);
+      if (d < bestD) {
+        bestD = d;
+        best = station;
+      }
+    }
+    return best;
+  }
+
+  private chuteStationNear(): boolean {
+    if (!this.player?.alive) return false;
+    return this.city.chuteStations.some((c) => Math.abs(this.player.y - c.y) < 1.2 && Math.hypot(c.x - this.player.x, c.z - this.player.z) < 1.9);
+  }
+
+  private startZip(station: ZipStation): void {
+    const index = this.city.zips.findIndex((z) => z.id === station.zipId);
+    if (index < 0) return;
+    const zip = this.city.zips[index];
+    const length = Math.hypot(zip.bx - zip.ax, zip.bz - zip.az);
+    this.zipRide = { zip: index, reverse: station.end === "b", t: 0, dur: length / ZIP_SPEED };
+    this.grounded = false;
+    this.vy = 0;
+    this.ladder = null;
+    this.floater("ZIPLINE");
+  }
+
+  /** Rides the cable; jump to let go. Returns true while riding. */
+  private updateZipRide(dt: number): boolean {
+    const ride = this.zipRide;
+    if (!ride) return false;
+    const zip = this.city.zips[ride.zip];
+    ride.t = Math.min(1, ride.t + dt / ride.dur);
+    const u = ride.reverse ? 1 - ride.t : ride.t;
+    // Hang about 1.7 below the cable.
+    this.player.x = zip.ax + (zip.bx - zip.ax) * u;
+    this.player.z = zip.az + (zip.bz - zip.az) * u;
+    this.player.y = zip.ay + (zip.by - zip.ay) * u - 1.7;
+    this.vy = 0;
+    this.grounded = false;
+    this.place(this.player);
+    if (ride.t >= 1) {
+      // Step off onto the destination deck, beside the far zipline station.
+      const dest = this.city.zipStations.find((s) => s.zipId === zip.id && s.end === (ride.reverse ? "a" : "b"));
+      this.zipRide = null;
+      if (dest) {
+        this.player.x = dest.x;
+        this.player.z = dest.z;
+        this.player.y = dest.y;
+      }
+      this.grounded = true;
+      this.peakY = this.player.y;
+    }
+    return true;
   }
 
   private place(actor: Actor): void {
@@ -5466,6 +5780,14 @@ export class Game {
       this.actionLabel = "USE MORTAR";
       return;
     }
+    if (this.zipStationNear()) {
+      this.actionLabel = "USE ZIPLINE";
+      return;
+    }
+    if (!this.chuteEquipped && this.chuteStationNear()) {
+      this.actionLabel = "GRAB PARACHUTE";
+      return;
+    }
     const ladder = this.nearbyLadder();
     if (ladder && this.facingPoint(ladder.x, ladder.z) && Math.hypot(this.player.x - ladder.x, this.player.z - ladder.z) < 1.15) {
       this.actionLabel = "CLIMB LADDER";
@@ -5572,6 +5894,17 @@ export class Game {
       return;
     }
     if (this.ladder) return;
+    if (this.actionLabel === "USE ZIPLINE") {
+      const station = this.zipStationNear();
+      if (station) this.startZip(station);
+      return;
+    }
+    if (this.actionLabel === "GRAB PARACHUTE") {
+      this.chuteEquipped = true;
+      this.audio.ui();
+      this.floater("PARACHUTE EQUIPPED");
+      return;
+    }
     const ladder = this.nearbyLadder();
     if (ladder && this.actionLabel === "CLIMB LADDER") {
       this.ladder = ladder;
@@ -5708,10 +6041,17 @@ export class Game {
     const delta = b.clone().sub(a);
     const length = delta.length();
     if (length < 0.08) return;
+    // At night tracers are fatter and fully opaque, and every shot throws a brief light at the muzzle.
+    const thick = this.night ? 2.4 : 1;
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.012, length, 5, 1, true),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.CylinderGeometry(0.02 * thick, 0.012 * thick, length, 5, 1, true),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: this.night ? 1 : 0.92, depthWrite: false, fog: false }),
     );
+    if (this.flashLight) {
+      this.flashLight.position.copy(a);
+      this.flashLight.color.setHex(color);
+      this.flashLife = 0.07;
+    }
     mesh.position.copy(a).add(b).multiplyScalar(0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     this.scene.add(mesh);
@@ -6582,6 +6922,8 @@ export class Game {
     const scale = (w - 16) / (this.city.half * 2);
     const tx = (x: number) => w / 2 + x * scale;
     const tz = (z: number) => h / 2 - z * scale;
+    ctx.fillStyle = "rgba(255,255,255,0.07)";
+    for (const r of this.city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.strokeRect(6, 6, w - 12, h - 12);
     for (const base of this.bases) {

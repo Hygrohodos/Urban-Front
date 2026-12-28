@@ -258,7 +258,7 @@ export function buildDocks(): CityMap {
   for (let i = 0; i < 2; i++) {
     const ax = CRANE_X[i] + 7.6;
     const bx = CRANE_X[i + 1] - 7.6;
-    const zz = CRANE_Z + 4.0;
+    const zz = CRANE_Z + 1.2;
     const zip: ZipDef = {
       id: `zip-${i}`,
       fromBase: i === 0 ? "blue-hq" : "dock-crane",
