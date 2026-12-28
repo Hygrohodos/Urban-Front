@@ -229,24 +229,25 @@ export function buildMainStreet(): CityMap {
 
   // --- Pickups, mirrored across z so the Blue and Red halves match -----------------------------------------
   const pickups: PickupDef[] = [
-    { id: "p-shot-b", kind: "shotgun", x: 27.5, z: -10 },
-    { id: "p-shot-r", kind: "shotgun", x: 27.5, z: 10 },
+    // All hidden: east-row roofs (ladders from the alley) or rooms of the west interior building.
+    { id: "p-shot-b", kind: "shotgun", x: 17.7, z: -7.3, y: 4 },
+    { id: "p-shot-r", kind: "shotgun", x: 17.7, z: 7.3, y: 4 },
     { id: "p-lmg-b", kind: "lmg", x: -26.5, z: -9 },
     { id: "p-lmg-r", kind: "lmg", x: -26.5, z: 9 },
     { id: "p-sniper-b", kind: "sniper", x: 17.5, z: -24, y: 8 },
     { id: "p-sniper-r", kind: "sniper", x: 17.5, z: 24, y: 8 },
     { id: "p-shield-b", kind: "shield", x: -14.5, z: -7.8, y: 3.4 },
     { id: "p-shield-r", kind: "shield", x: -14.5, z: 7.8, y: 3.4 },
-    { id: "p-rocket-b", kind: "rocket", x: 29, z: -44 },
-    { id: "p-rocket-r", kind: "rocket", x: 29, z: 44 },
-    { id: "p-med-b", kind: "medkit", x: 9, z: -40 },
-    { id: "p-med-r", kind: "medkit", x: 9, z: 40 },
-    { id: "p-med-b2", kind: "medkit", x: -9, z: -32 },
-    { id: "p-med-r2", kind: "medkit", x: -9, z: 32 },
-    { id: "p-nade-b", kind: "grenade", x: 9, z: -38 },
-    { id: "p-nade-r", kind: "grenade", x: 9, z: 38 },
-    { id: "p-nade-b2", kind: "grenade", x: 29, z: -20 },
-    { id: "p-nade-r2", kind: "grenade", x: 29, z: 20 },
+    { id: "p-rocket-b", kind: "rocket", x: 17.7, z: -40.3, y: 4 },
+    { id: "p-rocket-r", kind: "rocket", x: 17.7, z: 40.3, y: 4 },
+    { id: "p-med-b", kind: "medkit", x: -14.7, z: -39.2 },
+    { id: "p-med-r", kind: "medkit", x: -14.7, z: 39.2 },
+    { id: "p-med-b2", kind: "medkit", x: -14.7, z: -23.5 },
+    { id: "p-med-r2", kind: "medkit", x: -14.7, z: 23.5 },
+    { id: "p-nade-b", kind: "grenade", x: -26.3, z: -41 },
+    { id: "p-nade-r", kind: "grenade", x: -26.3, z: 41 },
+    { id: "p-nade-b2", kind: "grenade", x: -26.3, z: -26 },
+    { id: "p-nade-r2", kind: "grenade", x: -26.3, z: 26 },
   ];
 
   // --- Waypoints -----------------------------------------------------------------------------------------

@@ -110,6 +110,11 @@ export function buildDocks(): CityMap {
   container(34, -49, 12.2, 2.5, 2, SHIP_Y, 3);
   container(34, -51.7, 12.2, 2.5, 3, SHIP_Y, 4);
   container(-30, -54, 6.1, 2.5, 2, SHIP_Y, 5);
+  // Single containers (top is mantle height) that carry hidden pickups; mirrored across x.
+  for (const sx of [-1, 1]) {
+    container(sx * 22, -40, 6.1, 2.5, 1, SHIP_Y, 11);
+    container(sx * 10, -48, 6.1, 2.5, 1, SHIP_Y, 12);
+  }
   // Three stairs from the quay up to the deck.
   const STEPS = 10;
   for (const sx of [-20, 0, 20]) {
@@ -399,15 +404,16 @@ export function buildDocks(): CityMap {
 
   // --- Pickups mirrored across x ----------------------------------------------------------------------------
   const pairs: Array<[string, PickupDef["kind"], number, number, number | undefined]> = [
-    ["shot", "shotgun", -48, -4, undefined],
-    ["lmg", "lmg", -20, -50, SHIP_Y],
-    ["rocket", "rocket", -34, 24, undefined],
+    // All elevated: crane booms, crane decks, a staging platform and single-container tops on the ship.
+    ["shot", "shotgun", -36, -14, DECK_Y],
+    ["lmg", "lmg", -22, -40, SHIP_Y + 2.6],
+    ["rocket", "rocket", -10, -48, SHIP_Y + 2.6],
     ["sniper", "sniper", -36, -31, DECK_Y],
-    ["shield", "shield", -12, -22, SHIP_Y],
-    ["med", "medkit", -24, 6, undefined],
-    ["med2", "medkit", -34, 44, undefined],
-    ["nade", "grenade", -30, -20, SHIP_Y],
-    ["nade2", "grenade", -14, 24, undefined],
+    ["shield", "shield", -31.5, 5.5, DECK_Y],
+    ["med", "medkit", -37.2, 10.2, STAGE_Y],
+    ["med2", "medkit", -33, -2.5, DECK_Y],
+    ["nade", "grenade", -36, -22, DECK_Y],
+    ["nade2", "grenade", -40.5, 3.2, DECK_Y],
   ];
   const pickups: PickupDef[] = [];
   for (const [id, kind, x, z, y] of pairs) {

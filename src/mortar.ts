@@ -205,6 +205,7 @@ export class MortarOverlay {
     shell: { x: number; z: number } | null,
     units: OverlayUnit[],
     bases: Array<{ x: number; z: number; color: string; name: string }>,
+    facing: { x: number; z: number; yaw: number } | null = null,
   ): void {
     if (!this.pit) return;
     const ctx = this.canvas.getContext("2d");
@@ -240,6 +241,24 @@ export class MortarOverlay {
       ctx.beginPath();
       ctx.arc(tx(u.x), tz(u.z), u.r, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // Player direction triangle: the tip points where the player faces (forward = sin/cos yaw, map y = -z).
+    if (facing) {
+      ctx.save();
+      ctx.translate(tx(facing.x), tz(facing.z));
+      ctx.rotate(facing.yaw);
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "#0c1218";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -11);
+      ctx.lineTo(7, 8);
+      ctx.lineTo(-7, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // 60% range boundary.

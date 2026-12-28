@@ -278,15 +278,16 @@ export function buildBridges(): CityMap {
     pickups.push({ id: `${id}-b`, kind, x, z, ...(y ? { y } : {}) });
     pickups.push({ id: `${id}-r`, kind, x: -x, z: -z, ...(y ? { y } : {}) });
   };
-  pick("p-shot", "shotgun", 28, -23);
-  pick("p-lmg", "lmg", -29, -26);
+  // All on bank-warehouse roofs (ladders at the bridge-facing ends); the red half is the point mirror.
+  pick("p-shot", "shotgun", -50.5, -35, 4);
+  pick("p-lmg", "lmg", 50.5, -35, 4);
   pick("p-sniper", "sniper", -47, -38, 4);
   pick("p-shield", "shield", 47, -38, 4);
-  pick("p-rocket", "rocket", 14, -52);
-  pick("p-med", "medkit", -12, -38);
-  pick("p-med2", "medkit", 4.5, -10.8);
-  pick("p-nade", "grenade", 12, -30);
-  pick("p-nade2", "grenade", -4.5, -10.8);
+  pick("p-rocket", "rocket", -50.5, -41, 4);
+  pick("p-med", "medkit", 50.5, -41, 4);
+  pick("p-med2", "medkit", 44.5, -35, 4);
+  pick("p-nade", "grenade", -44.5, -35, 4);
+  pick("p-nade2", "grenade", 44.5, -41, 4);
 
   // --- Waypoints ----------------------------------------------------------------------------------------------
   const wps: Waypoint[] = [];

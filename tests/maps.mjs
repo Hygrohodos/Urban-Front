@@ -79,6 +79,17 @@ try {
       const hit = city.colliders.find((c) => inBox(p.x, p.z, c, 0.05) && c.minY < gy + 0.6 && c.maxY > gy + 0.9);
       check(!hit, `${id}: pickup ${p.id} (${p.x},${p.z}) is inside a collider`);
     }
+    // Pickups are hidden: raised (roof, crane, container top, tower, upstairs) or inside an enterable building.
+    const interiors = [
+      ...city.shells.filter((s) => id === "residential" || id === "mainstreet"),
+      ...(id === "mainstreet" ? [{ minX: -30, maxX: -10.4, minZ: -47, maxZ: 47 }] : []),
+      ...(id === "railyard" ? [{ minX: -23.5, maxX: -10.5, minZ: -4.5, maxZ: 4.5 }, { minX: 10.5, maxX: 23.5, minZ: -4.5, maxZ: 4.5 }] : []),
+    ];
+    for (const p of city.pickups) {
+      const raised = (p.y ?? 0) > city.groundHeight(p.x, p.z) + 0.5;
+      const inside = interiors.some((s) => inBox(p.x, p.z, s));
+      check(raised || inside, `${id}: pickup ${p.id} (${p.x},${p.z}) lies in the open`);
+    }
     // Balance: HQs are point-symmetric, every capturable base is the same distance from both HQs, and the
     // spawn points (HQ centre and the offsets used for the two squads) are clear of colliders.
     const hqB = city.bases.find((b) => b.id === "blue-hq");

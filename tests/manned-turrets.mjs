@@ -14,6 +14,7 @@ async function state(page) {
 async function deploy(page) {
   await page.goto(url, { waitUntil: "networkidle" });
   await page.waitForFunction(() => window.__UF__?.ready);
+  await page.click("#btn-single");
   await page.click("#btn-deploy");
   await page.waitForFunction(() => window.__UF__.getState()?.running);
   await page.waitForTimeout(250);

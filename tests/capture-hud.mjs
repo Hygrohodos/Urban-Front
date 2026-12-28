@@ -24,6 +24,7 @@ page.on("console", (msg) => {
 });
 
 await page.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
+await page.click("#btn-single");
 await page.click("#btn-deploy");
 await page.waitForFunction(() => window.__UF__?.getState()?.running);
 await page.waitForTimeout(400);
@@ -105,6 +106,7 @@ street.on("console", (msg) => {
   if (msg.type() === "error") errors.push(msg.text());
 });
 await street.goto("http://127.0.0.1:4173/", { waitUntil: "networkidle" });
+await street.click("#btn-single");
 await street.click("#btn-deploy");
 await street.waitForFunction(() => window.__UF__?.getState()?.running);
 await street.evaluate(() => {

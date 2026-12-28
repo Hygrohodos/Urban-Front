@@ -395,21 +395,23 @@ export function buildCity(): CityMap {
   const bases: BaseDef[] = BASE_DEFS.map((def) => ({ ...def }));
 
   // Pickups are point-mirrored, (x, z) -> (-x, -z), between the Blue (south) and Red (north) halves.
+  // Every pickup is hidden: inside an enterable large building (ground floor y=0, upstairs room y=3.4)
+  // or up on a one-story roof. Interior spots are building centres, clear of the stair strip and doors.
   const pickups: PickupDef[] = [
-    { id: "p-shot", kind: "shotgun", x: -17, z: -3.5 },
-    { id: "p-lmg", kind: "lmg", x: 17, z: 3.5 },
-    { id: "p-rocket", kind: "rocket", x: 35, z: -16 },
-    { id: "p-rocket-red", kind: "rocket", x: -35, z: 16 },
-    { id: "p-shield-a", kind: "shield", x: -3, z: -36.5 },
-    { id: "p-shield-b", kind: "shield", x: 3, z: 36.5 },
-    { id: "p-med-a", kind: "medkit", x: 10.5, z: -3.5 },
-    { id: "p-med-b", kind: "medkit", x: -10.5, z: 3.5 },
-    { id: "p-med-c", kind: "medkit", x: -2.5, z: 44.5 },
-    { id: "p-med-d", kind: "medkit", x: 2.5, z: -44.5 },
-    { id: "p-nade-a", kind: "grenade", x: 2, z: -20 },
-    { id: "p-nade-b", kind: "grenade", x: -2, z: 20 },
-    { id: "p-nade-c", kind: "grenade", x: -34, z: -4 },
-    { id: "p-nade-d", kind: "grenade", x: 34, z: 4 },
+    { id: "p-shot", kind: "shotgun", x: -16, z: -16 },
+    { id: "p-lmg", kind: "lmg", x: 16, z: 16 },
+    { id: "p-rocket", kind: "rocket", x: 51, z: -16, y: 3.4 },
+    { id: "p-rocket-red", kind: "rocket", x: -51, z: 16, y: 3.4 },
+    { id: "p-shield-a", kind: "shield", x: -16, z: -47.5, y: 3.4 },
+    { id: "p-shield-b", kind: "shield", x: 16, z: 47.5, y: 3.4 },
+    { id: "p-med-a", kind: "medkit", x: 16, z: -16 },
+    { id: "p-med-b", kind: "medkit", x: -16, z: 16 },
+    { id: "p-med-c", kind: "medkit", x: -16, z: 47.5 },
+    { id: "p-med-d", kind: "medkit", x: 16, z: -47.5 },
+    { id: "p-nade-a", kind: "grenade", x: -51, z: -16 },
+    { id: "p-nade-b", kind: "grenade", x: 51, z: 16 },
+    { id: "p-nade-c", kind: "grenade", x: -51, z: -16, y: 3.4 },
+    { id: "p-nade-d", kind: "grenade", x: 51, z: 16, y: 3.4 },
     { id: "p-roof-shield", kind: "shield", x: -16, z: -57.5, y: ONE_STORY_HEIGHT },
     { id: "p-roof-sniper", kind: "sniper", x: 16, z: -57.5, y: ONE_STORY_HEIGHT },
     { id: "p-roof-shield-red", kind: "shield", x: 16, z: 57.5, y: ONE_STORY_HEIGHT },
