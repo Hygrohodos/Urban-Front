@@ -40,7 +40,7 @@ try {
   const inBox = (x, z, c, pad = 0) => x > c.minX - pad && x < c.maxX + pad && z > c.minZ - pad && z < c.maxZ + pad;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
-  for (const id of ["residential", "mainstreet", "docks"]) {
+  for (const id of ["residential", "mainstreet", "docks", "bridges", "railyard"]) {
     const day = buildMap(id, false);
     const night = buildMap(id, true);
     check(day.colliders.length === night.colliders.length, `${id}: day/night collider counts differ (${day.colliders.length} vs ${night.colliders.length})`);
@@ -68,6 +68,7 @@ try {
     for (const wp of city.waypoints) {
       const gy = city.groundHeight(wp.x, wp.z);
       if (id === "docks" && wp.z <= -10 && wp.z >= -14) continue; // points on the ship stairs
+      if (id === "bridges" && Math.abs(wp.x) < 9 && Math.abs(wp.z) > 12 && Math.abs(wp.z) < 18) continue; // canal stairs
       if (city.colliders.some((c) => c.minY <= gy + 0.9 && c.maxY >= gy + 1.0 && inBox(wp.x, wp.z, c))) bad += 1;
     }
     check(bad === 0, `${id}: ${bad} waypoints inside colliders`);
@@ -77,6 +78,33 @@ try {
       const gy = p.y ?? city.groundHeight(p.x, p.z);
       const hit = city.colliders.find((c) => inBox(p.x, p.z, c, 0.05) && c.minY < gy + 0.6 && c.maxY > gy + 0.9);
       check(!hit, `${id}: pickup ${p.id} (${p.x},${p.z}) is inside a collider`);
+    }
+    // Balance: HQs are point-symmetric, every capturable base is the same distance from both HQs, and the
+    // spawn points (HQ centre and the offsets used for the two squads) are clear of colliders.
+    const hqB = city.bases.find((b) => b.id === "blue-hq");
+    const hqR = city.bases.find((b) => b.id === "red-hq");
+    if (id === "bridges" || id === "railyard") {
+      check(Math.abs(hqB.x + hqR.x) < 1e-9 && Math.abs(hqB.z + hqR.z) < 1e-9, `${id}: HQs not point-symmetric`);
+      for (const b of city.bases) {
+        if (b.id.endsWith("hq")) continue;
+        check(Math.abs(dist(b, hqB) - dist(b, hqR)) < 1e-9, `${id}: ${b.id} not equidistant from both HQs`);
+      }
+      for (const hq of [hqB, hqR]) {
+        const gy = city.groundHeight(hq.x, hq.z);
+        for (const dx of [-1, 0, 1]) {
+          const hit = city.colliders.find((c) => inBox(hq.x + dx * 0.6, hq.z, c, 0.3) && c.minY <= gy + 0.9 && c.maxY >= gy + 1.0);
+          check(!hit, `${id}: ${hq.id} spawn offset ${dx} is inside a collider`);
+        }
+      }
+      // Pickup mirror balance.
+      for (const p of city.pickups) {
+        check(city.pickups.some((q) => q.kind === p.kind && Math.abs(q.x + p.x) < 1e-9 && Math.abs(q.z + p.z) < 1e-9), `${id}: pickup ${p.id} has no mirror`);
+      }
+    }
+    if (id === "bridges" || id === "railyard") {
+      const count = (list, f) => list.filter((v) => (f ? v.z < 0 : v.z > 0)).length;
+      check(count(city.vehicles, true) === count(city.vehicles, false), `${id}: vehicle count differs between halves`);
+      check(count(city.tanks, true) === count(city.tanks, false), `${id}: tank count differs between halves`);
     }
     // HQ mortars exist only where specified.
     check(city.mortars.length === (id === "docks" ? 0 : 2), `${id}: mortar count ${city.mortars.length}`);
@@ -95,6 +123,29 @@ try {
       check(city.doors.length >= 3, "mainstreet: interior street doors");
       check(city.ladders.length >= 6, "mainstreet: roof overlook ladders");
       check(city.vehicles.some((v) => v.kind === "cargo" || v.kind === "bus"), "mainstreet: no heavy vehicles");
+    }
+    if (id === "bridges") {
+      const b = Object.fromEntries(city.bases.map((x) => [x.id, x]));
+      check(city.bases.length === 5, "bridges: 5 bases");
+      check(city.groundHeight(0, 0) === -3 && city.groundHeight(26, 0) === 0 && city.groundHeight(-26, 0) === 0, "bridges: canal / bridge heights");
+      check(city.groundHeight(0, -54) === 0 && city.groundHeight(0, -30) === 0 && city.groundHeight(13, 0) === -3, "bridges: bank / river heights");
+      check(city.water.length === 4, "bridges: river water rects");
+      check(Math.abs(dist(b["bridge-west"], b["blue-hq"]) - dist(b["bridge-east"], b["blue-hq"])) < 1e-9, "bridges: bridges not equidistant from Blue HQ");
+      check(city.turrets.filter((t) => t.baseId === "canal").length === 4, "bridges: canal fort turrets");
+      check(city.ladders.length >= 4, "bridges: bank roof ladders");
+      check(!night.lamps.every((l) => l.y < 0) && night.lamps.length >= 30, `bridges: night lights (${night.lamps.length})`);
+      // The canal stairs are open from the floor to the bank (nothing blocks the middle of either flight's ends).
+      for (const z of [-12.2, 12.2]) check(!city.colliders.some((c) => inBox(0, z, c, 0.1) && c.minY < -2.8 && c.maxY > -2.5), `bridges: canal stair foot blocked at z=${z}`);
+      for (const z of [-18.4, 18.4]) check(!city.colliders.some((c) => inBox(0, z, c, 0.1) && c.minY < 0.3 && c.maxY > 1.2), `bridges: canal stair head blocked at z=${z}`);
+    }
+    if (id === "railyard") {
+      const b = Object.fromEntries(city.bases.map((x) => [x.id, x]));
+      check(city.bases.length === 5, "railyard: 5 bases");
+      check(Math.abs(dist(b["yard-west"], b["station"]) - dist(b["yard-east"], b["station"])) < 1e-9, "railyard: yard bases not equidistant from the station");
+      check(city.doors.length >= 6, `railyard: station doors (${city.doors.length})`);
+      check(city.ladders.filter((l) => l.top === 3.4).length >= 10, "railyard: train roof ladders");
+      check(city.ladders.filter((l) => l.top === 7).length === 4, "railyard: signal tower ladders");
+      check(city.vehicles.length >= 8 && city.tanks.length >= 8, "railyard: vehicles and fuel tanks");
     }
     if (id === "docks") {
       const b = Object.fromEntries(city.bases.map((x) => [x.id, x]));

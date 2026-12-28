@@ -7,7 +7,7 @@ import type { AABB, BaseDef, CoverPoint, LadderDef, PickupDef, Waypoint } from "
 import { env, type LampDef } from "./world/env";
 import { addStreetLight } from "./world/lights";
 
-export type MapId = "residential" | "mainstreet" | "docks";
+export type MapId = "residential" | "mainstreet" | "docks" | "bridges" | "railyard";
 
 /** Zipline cable between two crane decks (world coordinates, ends at standing height). */
 export interface ZipDef {
