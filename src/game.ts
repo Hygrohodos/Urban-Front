@@ -1617,23 +1617,42 @@ export class Game {
     };
     for (const id of ["touch", "stick-zone", "aim-zone"]) {
       $(id).addEventListener("touchmove", noScroll, { passive: false });
-      $(id).addEventListener("touchstart", noScroll, { passive: false });
     }
     canvas.addEventListener("touchmove", noScroll, { passive: false });
     document.addEventListener("gesturestart", (e) => e.preventDefault());
 
+    // Joysticks: native Touch Events tracked by Touch.identifier; pointer events are mouse-only.
     const stickZone = $("stick-zone");
     const aimZone = $("aim-zone");
-    stickZone.addEventListener("pointerdown", (e) => this.onStick(e, true));
-    stickZone.addEventListener("pointermove", (e) => this.onStick(e, false));
-    stickZone.addEventListener("pointerup", (e) => this.endStick(e));
-    stickZone.addEventListener("pointercancel", (e) => this.endStick(e));
-    stickZone.addEventListener("lostpointercapture", (e) => this.endStick(e));
-    aimZone.addEventListener("pointerdown", (e) => this.onAim(e, true));
-    aimZone.addEventListener("pointermove", (e) => this.onAim(e, false));
-    aimZone.addEventListener("pointerup", (e) => this.endAim(e));
-    aimZone.addEventListener("pointercancel", (e) => this.endAim(e));
-    aimZone.addEventListener("lostpointercapture", (e) => this.endAim(e));
+    stickZone.addEventListener("touchstart", (e) => this.touchStart(e, "stick"), { passive: false });
+    aimZone.addEventListener("touchstart", (e) => this.touchStart(e, "aim"), { passive: false });
+    const touchTrack = (end: boolean) => (e: TouchEvent) => {
+      for (const kind of ["stick", "aim"] as const) {
+        const st = kind === "stick" ? this.stick : this.aim;
+        if (!st.active || st.id < 0) continue;
+        for (const t of Array.from(e.changedTouches)) {
+          if (t.identifier !== st.id) continue;
+          e.preventDefault();
+          if (end) this.endJoy(kind);
+          else this.moveJoy(kind, t.clientX, t.clientY);
+        }
+      }
+    };
+    window.addEventListener("touchmove", touchTrack(false), { passive: false });
+    window.addEventListener("touchend", touchTrack(true), { passive: false });
+    window.addEventListener("touchcancel", touchTrack(true), { passive: false });
+    stickZone.addEventListener("pointerdown", (e) => this.mouseJoy(e, "stick"));
+    aimZone.addEventListener("pointerdown", (e) => this.mouseJoy(e, "aim"));
+    window.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse") return;
+      if (this.stick.active && this.stick.id === -2) this.moveJoy("stick", e.clientX, e.clientY);
+      if (this.aim.active && this.aim.id === -2) this.moveJoy("aim", e.clientX, e.clientY);
+    });
+    window.addEventListener("pointerup", (e) => {
+      if (e.pointerType !== "mouse") return;
+      if (this.stick.id === -2) this.endJoy("stick");
+      if (this.aim.id === -2) this.endJoy("aim");
+    });
 
     const hold = (id: string, on: (v: boolean) => void) => {
       const el = $(id);
@@ -1649,7 +1668,6 @@ export class Game {
     hold("btn-fire", (v) => {
       this.fireHeld = v;
     });
-    $("btn-reload").addEventListener("click", () => this.reload());
     $("btn-grenade").addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.audio.unlock();
@@ -1672,7 +1690,6 @@ export class Game {
     $("btn-action").addEventListener("pointerup", releaseAction);
     $("btn-action").addEventListener("pointercancel", releaseAction);
     $("btn-action").addEventListener("pointerleave", releaseAction);
-    $("btn-view").addEventListener("click", () => this.toggleView());
     this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
     this.mortarOverlay.onFire = () => this.fireMortar();
     this.mortarOverlay.onExit = () => this.exitMortar();
@@ -1683,6 +1700,8 @@ export class Game {
         fn();
       });
     };
+    tap("btn-reload", () => this.reload());
+    tap("btn-view", () => this.toggleView());
     tap("btn-ads", () => this.toggleAds());
     tap("btn-streak", () => this.useStreak());
     tap("squad-follow", () => this.squadCommand("follow"));
@@ -1712,66 +1731,50 @@ export class Game {
     return this.adsT > 0.6 && this.weapons[this.slot]?.id === "sniper";
   }
 
-  private onStick(e: PointerEvent, down: boolean): void {
+  private touchStart(e: TouchEvent, kind: "stick" | "aim"): void {
     e.preventDefault();
-    if (down) {
-      if (this.stick.active) return;
-      this.stick.active = true;
-      this.stick.id = e.pointerId;
-      $("stick-zone").setPointerCapture(e.pointerId);
-      this.audio.unlock();
-    }
-    if (!this.stick.active || e.pointerId !== this.stick.id) return;
-    const base = $("stick-base").getBoundingClientRect();
-    const cx = base.left + base.width / 2;
-    const cy = base.top + base.height / 2;
-    let dx = (e.clientX - cx) / (base.width / 2);
-    let dy = (e.clientY - cy) / (base.height / 2);
+    const st = kind === "stick" ? this.stick : this.aim;
+    const t = e.changedTouches[0];
+    if (st.active || !t) return;
+    st.active = true;
+    st.id = t.identifier;
+    this.audio.unlock();
+    this.moveJoy(kind, t.clientX, t.clientY);
+  }
+
+  /** Desktop-only fallback; id -2 marks the mouse. */
+  private mouseJoy(e: PointerEvent, kind: "stick" | "aim"): void {
+    if (e.pointerType !== "mouse") return;
+    const st = kind === "stick" ? this.stick : this.aim;
+    if (st.active) return;
+    e.preventDefault();
+    st.active = true;
+    st.id = -2;
+    this.audio.unlock();
+    this.moveJoy(kind, e.clientX, e.clientY);
+  }
+
+  /** Offset from the base centre, clamped to radius 1; the finger may be anywhere on screen. */
+  private moveJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
+    const base = $(kind === "stick" ? "stick-base" : "aim-base").getBoundingClientRect();
+    let dx = (clientX - (base.left + base.width / 2)) / (base.width / 2);
+    let dy = (clientY - (base.top + base.height / 2)) / (base.height / 2);
     const len = Math.hypot(dx, dy) || 1;
     if (len > 1) {
       dx /= len;
       dy /= len;
     }
-    this.stick.x = dx;
-    this.stick.y = dy;
-    $("stick-knob").style.transform = `translate(${dx * 28}px, ${dy * 28}px)`;
+    const st = kind === "stick" ? this.stick : this.aim;
+    st.x = dx;
+    st.y = dy;
+    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transform = `translate(${dx * 28}px, ${dy * 28}px)`;
   }
 
-  private endStick(e: PointerEvent): void {
-    if (e.pointerId !== this.stick.id) return;
-    this.stick = { x: 0, y: 0, active: false, id: -1 };
-    $("stick-knob").style.transform = "translate(0, 0)";
-  }
-
-  private onAim(e: PointerEvent, down: boolean): void {
-    e.preventDefault();
-    if (down) {
-      if (this.aim.active) return;
-      this.aim.active = true;
-      this.aim.id = e.pointerId;
-      $("aim-zone").setPointerCapture(e.pointerId);
-      this.audio.unlock();
-    }
-    if (!this.aim.active || e.pointerId !== this.aim.id) return;
-    const base = $("aim-base").getBoundingClientRect();
-    const cx = base.left + base.width / 2;
-    const cy = base.top + base.height / 2;
-    let dx = (e.clientX - cx) / (base.width / 2);
-    let dy = (e.clientY - cy) / (base.height / 2);
-    const len = Math.hypot(dx, dy) || 1;
-    if (len > 1) {
-      dx /= len;
-      dy /= len;
-    }
-    this.aim.x = dx;
-    this.aim.y = dy;
-    $("aim-knob").style.transform = `translate(${dx * 28}px, ${dy * 28}px)`;
-  }
-
-  private endAim(e: PointerEvent): void {
-    if (e.pointerId !== this.aim.id) return;
-    this.aim = { x: 0, y: 0, active: false, id: -1 };
-    $("aim-knob").style.transform = "translate(0, 0)";
+  private endJoy(kind: "stick" | "aim"): void {
+    const reset = { x: 0, y: 0, active: false, id: -1 };
+    if (kind === "stick") this.stick = reset;
+    else this.aim = reset;
+    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transform = "translate(0, 0)";
   }
 
   useAction(): void {
@@ -1961,7 +1964,7 @@ export class Game {
       iz /= len;
     } else if (!keyed && len > 0.001) {
       const mag = Math.min(1, len);
-      const curved = mag < 0.12 ? 0 : (mag - 0.12) / 0.88;
+      const curved = mag < 0.09 ? 0 : (mag - 0.09) / 0.91;
       ix = (ix / len) * curved;
       iz = (iz / len) * curved;
     }
