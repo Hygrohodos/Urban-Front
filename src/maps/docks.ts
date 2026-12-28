@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MeshBatch } from "../batch";
+import { texturedPlane } from "../textures";
 import type { BuildingShell, DoorDef } from "../buildings";
 import { addForts, type StationAnchor } from "../forts";
 import { addBox, lambert, waypointOpen, type ChuteStation, type CityMap, type CraneRoute, type DropPoint, type RoadRect, type ZipDef, type ZipStation } from "../map";
@@ -66,13 +67,10 @@ export function buildDocks(): CityMap {
   const craneRoutes: CraneRoute[] = [];
   const batch = new MeshBatch();
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(HALF * 2 + 8, HALF * 2 + 8), lambert(0x77746c));
-  ground.rotation.x = -Math.PI / 2;
+  const ground = texturedPlane(HALF * 2 + 8, HALF * 2 + 8, 0x9e9a90, "concrete");
   group.add(ground);
-  const roadMat = lambert(0x4a4f56);
   for (const { x, z, w, d } of DOCK_ROADS) {
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
-    road.rotation.x = -Math.PI / 2;
+    const road = texturedPlane(w, d, 0x6a7078, "asphalt");
     road.position.set(x, 0.02, z);
     group.add(road);
   }
@@ -100,7 +98,9 @@ export function buildDocks(): CityMap {
   const colorOf = (i: number) => containerColors[Math.abs(Math.floor(i)) % containerColors.length];
   const container = (x: number, z: number, len: number, wid: number, levels: number, y0: number, seed: number) => {
     const h = 2.6 * levels;
+    batch.forceTex = "steel";
     addBox(batch, colliders, x, y0 + h / 2, z, len, h, wid, colorOf(seed));
+    batch.forceTex = null;
     for (let l = 0; l < levels; l++) batch.box(x, y0 + 2.6 * l + 0.04, z, len + 0.04, 0.08, wid + 0.04, 0x1f2428);
     cover.push({ x: x + len / 2 + 1.3, z });
   };

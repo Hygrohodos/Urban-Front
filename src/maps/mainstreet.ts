@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MeshBatch } from "../batch";
+import { texturedPlane } from "../textures";
 import type { BuildingShell, DoorDef } from "../buildings";
 import { addForts } from "../forts";
 import { addBox, lambert, waypointOpen, windows, type CityMap, type RoadRect } from "../map";
@@ -50,13 +51,10 @@ export function buildMainStreet(): CityMap {
   const batch = new MeshBatch();
   const flat = () => 0;
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(HALF * 2 + 8, HALF * 2 + 8), lambert(0x6a6258));
-  ground.rotation.x = -Math.PI / 2;
+  const ground = texturedPlane(HALF * 2 + 8, HALF * 2 + 8, 0x9a9488, "concrete");
   group.add(ground);
-  const roadMat = lambert(0x3c434c);
   for (const { x, z, w, d } of MAIN_ROADS) {
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
-    road.rotation.x = -Math.PI / 2;
+    const road = texturedPlane(w, d, 0x636b74, "asphalt");
     road.position.set(x, 0.02, z);
     group.add(road);
   }

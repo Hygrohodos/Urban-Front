@@ -71,8 +71,10 @@ export interface TimeOfDay {
 
 export function timeOfDay(night: boolean): TimeOfDay {
   return night
-    ? { background: 0x070b16, fog: 0x0a0f1c, fogNear: 28, fogFar: 105, hemiSky: 0x4a5f8c, hemiGround: 0x1a1a24, hemiIntensity: 0.62, sun: 0x8fa6d8, sunIntensity: 0.28 }
-    : { background: 0x7f96ad, fog: 0x8ea0b0, fogNear: 55, fogFar: 145, hemiSky: 0xe7f0fa, hemiGround: 0x6a5a48, hemiIntensity: 1.25, sun: 0xfff1d6, sunIntensity: 1.35 };
+    ? // Night: deep blue shadows and a short, dense fog so floodlights, lamps and lit windows pop against the dark.
+      { background: 0x060a14, fog: 0x0a1020, fogNear: 22, fogFar: 92, hemiSky: 0x40578a, hemiGround: 0x15151e, hemiIntensity: 0.5, sun: 0x8fa6d8, sunIntensity: 0.22 }
+    : // Day: warm low sun, cooler sky fill and a hazy urban fog for depth.
+      { background: 0x9aa8b2, fog: 0xa9b0b2, fogNear: 38, fogFar: 135, hemiSky: 0xdbe8f6, hemiGround: 0x6a5a48, hemiIntensity: 1.0, sun: 0xffe4bc, sunIntensity: 1.65 };
 }
 
 /**
@@ -114,7 +116,7 @@ export class LampRig {
       light.position.set(hit.lamp.x, hit.lamp.y, hit.lamp.z);
       light.color.setHex(hit.lamp.color);
       light.distance = hit.lamp.range;
-      light.intensity = 2.4;
+      light.intensity = 3.2;
     });
   }
 

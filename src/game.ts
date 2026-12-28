@@ -25,7 +25,7 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
@@ -1160,13 +1160,15 @@ export class Game {
     const ctx = canvas.getContext("2d")!;
     const grad = ctx.createLinearGradient(0, 0, 0, 64);
     if (this.night) {
-      grad.addColorStop(0, "#04060e");
-      grad.addColorStop(0.5, "#0d1630");
+      grad.addColorStop(0, "#03050c");
+      grad.addColorStop(0.42, "#0b1430");
+      grad.addColorStop(0.5, "#1c2a4a"); // faint horizon glow from the city
       grad.addColorStop(1, "#141c2c");
     } else {
-      grad.addColorStop(0, "#4d6f96");
-      grad.addColorStop(0.48, "#d7b48a");
-      grad.addColorStop(1, "#8aa0b2");
+      grad.addColorStop(0, "#3f6590");
+      grad.addColorStop(0.4, "#8fb0cf");
+      grad.addColorStop(0.49, "#e2c294"); // warm haze at the horizon
+      grad.addColorStop(1, "#9aa8b2");
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 64);
@@ -1998,6 +2000,26 @@ export class Game {
     return this.aiDuel || this.ai3v3 || this.aiMatch;
   }
 
+  /** Drives the procedural soldier animation (stride, lean, aim, reload, crouch, death fall) for every actor. */
+  private animateSoldiers(dt: number): void {
+    const all: Actor[] = [...this.commanders(), ...this.bots];
+    for (const a of all) {
+      const isPlayer = a.kind === "player";
+      const aimed = a.flash > 0 || a.combat !== "" || (isPlayer && this.ads);
+      animateSoldier(a.model, dt, {
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        alive: a.alive,
+        crouch: a.crouch,
+        sprint: isPlayer && this.sprinting,
+        aim: aimed ? 1 : 0.45,
+        reloading: a.reload > 0,
+      });
+      if (isPlayer && !a.alive && this.firstPerson) a.model.root.visible = false;
+    }
+  }
+
   private commanders(): Actor[] {
     return this.ai3v3 ? [this.player, this.commander, ...this.extraCommanders] : [this.player, this.commander];
   }
@@ -2020,7 +2042,7 @@ export class Game {
     if (this.lampRig) this.lampRig.update(dt, this.camera.position.x, this.camera.position.z);
     if (this.flashLight) {
       this.flashLife = Math.max(0, this.flashLife - dt);
-      this.flashLight.intensity = this.flashLife > 0 ? 5.5 * (this.flashLife / 0.07) : 0;
+      this.flashLight.intensity = this.flashLife > 0 ? 8 * (this.flashLife / 0.07) : 0;
     }
     this.updateSquad();
     this.updateProtection();
@@ -2046,9 +2068,9 @@ export class Game {
     updateDoors(this.city.doors, dt);
     this.updateRockets(dt);
     this.updateTracers(dt);
+    this.animateSoldiers(dt);
     this.bots = this.bots.filter((b) => {
       if (b.alive) return true;
-      b.model.root.visible = false;
       const diedAt = (b as Actor & { diedAt?: number }).diedAt ?? this.time;
       if (this.killCam && !this.player.alive) return true;
       if (this.time - diedAt < 2) return true;
@@ -2580,7 +2602,7 @@ export class Game {
       this.clearCombat(bot);
       this.nav.delete(bot.id);
     }
-    this.audio.ui();
+    this.audio.radio("order");
     this.announce(`Squad: ${SQUAD_LABEL[order]} (${squad.length} bot${squad.length > 1 ? "s" : ""})`);
   }
 
@@ -2735,7 +2757,7 @@ export class Game {
     }
     target.alive = false;
     target.hp = 0;
-    target.model.root.visible = false;
+    // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
     this.recordKill(target);
@@ -5034,7 +5056,7 @@ export class Game {
 
   private place(actor: Actor): void {
     const wide = actor.kind === "bot" ? 1 : 1.12;
-    actor.model.root.scale.set(wide, actor.crouch ? wide * 0.68 : wide, wide);
+    actor.model.root.scale.set(wide, wide * (1 - 0.32 * actor.model.anim.crouchK), wide);
     actor.model.root.position.set(actor.x, actor.y, actor.z);
     actor.model.root.rotation.y = actor.yaw;
     if (actor.kind !== "player" && !actor.turretId && this.player && this.commander) {
@@ -5097,9 +5119,11 @@ export class Game {
         base.capturing = null;
         if (!this.spectator() && faction === "red" && previous === "blue") {
           this.audio.baseLost();
+          this.audio.radio("lost");
           this.alertBanner(`BASE LOST — ${base.def.name}`);
         } else {
           this.audio.capture();
+          this.audio.radio("capture");
           if (faction === "blue" && !this.spectator()) {
             this.alertBanner(`BASE CAPTURED — ${base.def.name}`);
             this.addStreak();
@@ -5661,7 +5685,7 @@ export class Game {
     turret.model.flash.visible = true;
     turret.flash = 0.06;
     turret.shots += 1;
-    this.audio.gun("lmg");
+    this.audio.gun("turret");
     if (hitActor) {
       hitActor.lastHitBy = gunner?.id ?? (fromPlayer ? this.player.id : 0);
       hitActor.lastHitFaction = faction;

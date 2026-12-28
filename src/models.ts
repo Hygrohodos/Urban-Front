@@ -2,11 +2,32 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { Faction } from "./types";
 
+export interface SoldierAnim {
+  rig: THREE.Group;
+  torso: THREE.Group;
+  head: THREE.Group;
+  legL: THREE.Group;
+  legR: THREE.Group;
+  armL: THREE.Group;
+  armR: THREE.Group;
+  phase: number;
+  speed: number;
+  aim: number;
+  lean: number;
+  crouchK: number;
+  deadT: number;
+  reloadT: number;
+  lastX: number;
+  lastY: number;
+  lastZ: number;
+}
+
 export interface SoldierModel {
   root: THREE.Group;
   body: THREE.Mesh;
   gun: THREE.Group;
   flash: THREE.Mesh;
+  anim: SoldierAnim;
 }
 
 function mat(color: number, emissive = 0x000000): THREE.MeshLambertMaterial {
@@ -37,58 +58,235 @@ function mergedMesh(parts: Array<{ geo: THREE.BufferGeometry; color: number; x?:
   return new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ vertexColors: true }));
 }
 
-export function makeSoldier(faction: Faction, commander = false): SoldierModel {
-  const root = new THREE.Group();
-  const cloth = faction === "blue" ? 0x2f6fdb : faction === "red" ? 0xc43c3c : 0x8a9096;
-  const dark = faction === "blue" ? 0x1b3f86 : 0x7a2424;
-  const body = new THREE.Mesh(new THREE.BoxGeometry(commander ? 0.78 : 0.62, 0.78, 0.4), mat(cloth));
-  body.position.y = 1.15;
-  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.7, 0.34), mat(dark));
-  legs.position.y = 0.4;
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), mat(0xd7b496));
-  head.position.y = 1.72;
-  const helm = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.2, 0.42),
-    mat(commander ? 0xd4b15a : faction === "blue" ? 0x16356e : 0x6e1c1c, commander ? 0x6a5420 : 0x000000),
-  );
-  helm.position.y = 1.92;
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.4, 0.16), mat(dark));
-  pack.position.set(0, 1.18, -0.26);
-  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.55, 0.16), mat(cloth));
-  const armR = armL.clone();
-  armL.position.set(-0.4, 1.12, 0.05);
-  armR.position.set(0.4, 1.12, 0.05);
-  root.add(body, legs, head, helm, pack, armL, armR);
+type Part = { geo: THREE.BufferGeometry; color: number; x?: number; y?: number; z?: number };
+const box = (w: number, h: number, d: number, color: number, x = 0, y = 0, z = 0): Part => ({ geo: new THREE.BoxGeometry(w, h, d), color, x, y, z });
 
+/** Merged vertex-coloured segment geometry; soldiers of the same kind share these. */
+function segment(parts: Part[]): THREE.BufferGeometry {
+  const geos = parts.map((part) => {
+    const geo = paint(part.geo, part.color);
+    geo.translate(part.x ?? 0, part.y ?? 0, part.z ?? 0);
+    return geo;
+  });
+  const merged = mergeGeometries(geos, false);
+  if (!merged) throw new Error("Could not merge soldier geometry");
+  return merged;
+}
+
+interface SoldierGeos {
+  torso: THREE.BufferGeometry;
+  head: THREE.BufferGeometry;
+  leg: THREE.BufferGeometry;
+  arm: THREE.BufferGeometry;
+  gun: THREE.BufferGeometry;
+}
+const soldierGeos = new Map<string, SoldierGeos>();
+let soldierMat: THREE.MeshLambertMaterial | null = null;
+
+function buildSoldierGeos(faction: Faction, commander: boolean): SoldierGeos {
+  const blue = faction === "blue";
+  const cloth = blue ? 0x2f6fdb : faction === "red" ? 0xc43c3c : 0x8a9096;
+  const dark = blue ? 0x1b3f86 : 0x7a2424;
+  const vest = blue ? 0x22314a : 0x4a2a28;
+  const helmet = blue ? 0x16356e : 0x6e1c1c;
+  const rank = blue ? 0xd4b15a : 0xe8e0c8; // shoulder stripes and badges: gold for Blue, bone for Red
+  const cap = blue ? 0x1d4ea8 : 0x9a1f1f;
+  const pad = 0x2a2e32;
+  const k = commander ? 1.12 : 1;
+  // Torso is modelled around the hip pivot (y = 0 at y = 0.78 above the feet).
+  const torso: Part[] = [
+    box(0.58, 0.62, 0.34, cloth, 0, 0.36, 0),
+    box(0.64 * k, 0.5, 0.4, vest, 0, 0.42, 0.01), // armoured vest plate carrier
+    box(0.4, 0.22, 0.06, pad, 0, 0.5, 0.23), // front plate
+    box(0.16, 0.16, 0.08, 0x3a3a30, -0.2, 0.2, 0.22), // magazine pouches
+    box(0.16, 0.16, 0.08, 0x3a3a30, 0, 0.2, 0.22),
+    box(0.16, 0.16, 0.08, 0x3a3a30, 0.2, 0.2, 0.22),
+    box(0.22, 0.1, 0.34, pad, -0.38 * k, 0.68, 0), // shoulder pads
+    box(0.22, 0.1, 0.34, pad, 0.38 * k, 0.68, 0),
+    box(0.42, 0.46, 0.2, dark, 0, 0.42, -0.29), // backpack
+    box(0.34, 0.12, 0.22, 0x3a3a30, 0, 0.1, -0.28), // lower pouch
+    box(0.5, 0.12, 0.36, 0x23272b, 0, 0.04, 0), // belt
+  ];
   if (commander) {
-    const padL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.42), mat(0xd4b15a));
-    const padR = padL.clone();
-    padL.position.set(-0.46, 1.42, 0);
-    padR.position.set(0.46, 1.42, 0);
-    const cape = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.08), mat(faction === "blue" ? 0x1d4ea8 : 0x8e1f1f));
-    cape.position.set(0, 1.15, -0.26);
-    root.add(padL, padR, cape);
-    root.scale.setScalar(1.12);
+    torso.push(
+      box(0.22, 0.04, 0.36, rank, -0.38 * k, 0.74, 0), // shoulder stripes
+      box(0.22, 0.04, 0.36, rank, 0.38 * k, 0.74, 0),
+      box(0.5, 0.05, 0.05, rank, 0, 0.62, 0.24), // chest bar
+      box(0.34, 0.5, 0.06, cap, 0, 0.42, -0.4), // heavier rig: command panel on the pack
+      box(0.03, 0.62, 0.03, 0x1a1f24, blue ? 0.16 : -0.16, 0.95, -0.34), // radio antenna (side marks the faction)
+      box(0.1, 0.14, 0.08, 0x1a1f24, blue ? 0.16 : -0.16, 0.5, -0.36), // radio set
+    );
   }
+  const head: Part[] = [box(0.3, 0.3, 0.3, 0xd7b496, 0, 0.17, 0)]; // neck pivot at y = 1.5
+  if (commander) {
+    head.push(
+      box(0.4, 0.14, 0.4, cap, 0, 0.4, 0), // peaked cap crown
+      box(0.34, 0.03, 0.18, 0x15181b, 0, 0.33, 0.27), // peak
+      box(0.07, 0.07, 0.03, rank, 0, 0.42, 0.21), // badge
+      box(0.32, 0.07, 0.04, 0x0d1a24, 0, 0.2, 0.16), // shades
+    );
+  } else {
+    head.push(
+      box(0.4, 0.14, 0.42, helmet, 0, 0.37, 0), // tactical helmet
+      box(0.36, 0.1, 0.36, helmet, 0, 0.47, 0),
+      box(0.42, 0.06, 0.1, 0x23272b, 0, 0.3, -0.18), // rear skirt
+      box(0.32, 0.1, 0.05, 0x0d1a24, 0, 0.22, 0.17), // visor
+      box(0.05, 0.06, 0.1, 0x23272b, 0.2, 0.38, 0.05), // helmet rail
+    );
+  }
+  const leg: Part[] = [
+    box(0.21, 0.62, 0.24, dark, 0, -0.31, 0),
+    box(0.23, 0.14, 0.1, pad, 0, -0.4, 0.14), // knee pad
+    box(0.23, 0.16, 0.34, 0x1b1c1e, 0, -0.7, 0.05), // boot
+  ];
+  const arm: Part[] = [
+    box(0.15, 0.5, 0.15, cloth, 0, -0.25, 0),
+    box(0.17, 0.1, 0.17, pad, 0, -0.22, 0.03), // elbow pad
+    box(0.16, 0.12, 0.16, 0x1b1c1e, 0, -0.56, 0), // glove
+  ];
+  const gun: Part[] = [
+    box(0.08, 0.1, 0.32, 0x1a1f24, 0, 0, 0.12), // receiver
+    box(0.07, 0.08, 0.26, 0x2a3036, 0, 0, 0.42), // handguard
+    box(0.035, 0.035, 0.22, 0x101417, 0, 0.005, 0.66), // barrel
+    box(0.06, 0.18, 0.08, 0x101417, 0, -0.13, 0.14), // magazine
+    box(0.05, 0.06, 0.14, 0x2a3036, 0, 0.085, 0.14), // optic
+    box(0.07, 0.12, 0.2, 0x3a2a22, 0, -0.01, -0.1), // stock
+  ];
+  return { torso: segment(torso), head: segment(head), leg: segment(leg), arm: segment(arm), gun: segment(gun) };
+}
+
+export function makeSoldier(faction: Faction, commander = false): SoldierModel {
+  const key = `${faction}:${commander}`;
+  let geos = soldierGeos.get(key);
+  if (!geos) {
+    geos = buildSoldierGeos(faction, commander);
+    soldierGeos.set(key, geos);
+  }
+  soldierMat ??= new THREE.MeshLambertMaterial({ vertexColors: true });
+  const part = (geo: THREE.BufferGeometry) => new THREE.Mesh(geo, soldierMat!);
+
+  const root = new THREE.Group();
+  // Everything that animates sits under `rig`, so a death fall can tip the whole body about the feet.
+  const rig = new THREE.Group();
+  root.add(rig);
+
+  const torso = new THREE.Group();
+  torso.position.y = 0.78;
+  const body = part(geos.torso);
+  torso.add(body);
+  const head = new THREE.Group();
+  head.position.y = 0.72; // neck, relative to the torso pivot
+  head.add(part(geos.head));
+  torso.add(head);
+  const armL = new THREE.Group();
+  const armR = new THREE.Group();
+  armL.position.set(-0.4, 0.68, 0.02);
+  armR.position.set(0.4, 0.68, 0.02);
+  armL.add(part(geos.arm));
+  armR.add(part(geos.arm));
+  torso.add(armL, armR);
+  const legL = new THREE.Group();
+  const legR = new THREE.Group();
+  legL.position.set(-0.14, 0.78, 0);
+  legR.position.set(0.14, 0.78, 0);
+  legL.add(part(geos.leg));
+  legR.add(part(geos.leg));
+  rig.add(torso, legL, legR);
+
+  if (commander) root.scale.setScalar(1.12);
 
   const gun = new THREE.Group();
-  const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.7), mat(0x1a1f24));
-  rifle.position.set(0, 0, 0.28);
-  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.18), mat(0x3a2a22));
-  stock.position.set(0, -0.02, -0.08);
-  gun.add(rifle, stock);
+  gun.add(part(geos.gun));
   gun.position.set(0.28, 1.2, 0.2);
   root.add(gun);
 
-  const flash = new THREE.Mesh(
-    new THREE.SphereGeometry(0.12, 6, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
-  );
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.12, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
   flash.position.set(0.28, 1.22, 0.85);
   flash.visible = false;
   root.add(flash);
 
-  return { root, body, gun, flash };
+  const anim: SoldierAnim = { rig, torso, head, legL, legR, armL, armR, phase: 0, speed: 0, aim: 0.45, lean: 0, crouchK: 0, deadT: 0, reloadT: 0, lastX: NaN, lastY: 0, lastZ: 0 };
+  return { root, body, gun, flash, anim };
+}
+
+export interface SoldierPose {
+  x: number;
+  y: number;
+  z: number;
+  alive: boolean;
+  crouch: boolean;
+  sprint: boolean;
+  /** 0..1: how raised the weapon should be (1 = shouldered, ~0.45 = low ready). */
+  aim: number;
+  reloading: boolean;
+}
+
+/** Seconds a corpse stays visible while it falls. */
+export const DEATH_FALL = 0.55;
+export const CORPSE_LINGER = 2.4;
+
+/**
+ * Procedural body animation: stride scaled to real movement speed, sprint lean, smoothly raised weapon,
+ * reload arm motion, eased crouch and a falling death. Speed is derived from position deltas, so it works
+ * for every kind of mover (bots, commanders, the player, parachute and zipline rides).
+ */
+export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose): void {
+  const a = model.anim;
+  const k = (rate: number) => 1 - Math.exp(-rate * dt);
+  if (!p.alive) {
+    a.deadT += dt;
+    const t = Math.min(1, a.deadT / DEATH_FALL);
+    const ease = t * t * (3 - 2 * t);
+    a.rig.rotation.x = -ease * 1.42;
+    a.rig.position.set(0, 0.14 * ease, -0.25 * ease);
+    a.torso.rotation.x = 0;
+    a.legL.rotation.x = a.legR.rotation.x = ease * 0.3;
+    a.armL.rotation.x = a.armR.rotation.x = -0.4 * ease;
+    model.gun.visible = false;
+    model.flash.visible = false;
+    model.root.visible = a.deadT < CORPSE_LINGER;
+    a.lastX = NaN;
+    return;
+  }
+  a.deadT = 0;
+  model.gun.visible = true;
+  a.rig.rotation.x = 0;
+  a.rig.position.set(0, 0, 0);
+
+  let speed = 0;
+  if (!Number.isNaN(a.lastX) && dt > 0) {
+    const raw = Math.hypot(p.x - a.lastX, p.z - a.lastZ) / dt;
+    speed = raw > 22 ? 0 : raw; // ignore teleports (respawn, zipline end)
+  }
+  a.lastX = p.x;
+  a.lastY = p.y;
+  a.lastZ = p.z;
+  a.speed += (speed - a.speed) * k(12);
+
+  const amp = Math.min(1, a.speed / 4.2);
+  a.phase += dt * (2.2 + a.speed * 1.45);
+  const swing = Math.sin(a.phase);
+  const stride = 0.8 * amp * (p.crouch ? 0.6 : 1);
+  a.legL.rotation.x = swing * stride;
+  a.legR.rotation.x = -swing * stride;
+
+  a.aim += (p.aim - a.aim) * k(9);
+  a.reloadT = p.reloading ? a.reloadT + dt : 0;
+  const bob = Math.sin(a.phase * 2) * 0.03 * amp;
+  // Weapon arms: low-ready to shouldered, with a small step bob. The support arm drops to the mag on reload.
+  a.armR.rotation.x = -0.55 - a.aim * 0.8 + bob;
+  a.armR.rotation.z = -0.3 * a.aim;
+  const reloadDip = p.reloading ? 0.5 + 0.4 * Math.sin(a.reloadT * 9) : 0;
+  a.armL.rotation.x = -0.5 - a.aim * 0.85 + reloadDip - bob;
+  a.armL.rotation.z = 0.5 * a.aim * (p.reloading ? 0.4 : 1);
+
+  const leanTarget = p.sprint && a.speed > 4 ? 0.24 : 0.04 * amp;
+  a.lean += (leanTarget - a.lean) * k(8);
+  a.torso.rotation.x = a.lean;
+  a.torso.position.y = 0.78 + Math.abs(Math.sin(a.phase)) * 0.025 * amp;
+  a.head.rotation.x = -a.lean * 0.7;
+
+  a.crouchK += ((p.crouch ? 1 : 0) - a.crouchK) * k(11);
 }
 
 export function makeViewmodel(): THREE.Group {

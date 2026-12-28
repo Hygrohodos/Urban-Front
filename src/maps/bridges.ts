@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MeshBatch } from "../batch";
+import { texturedPlane } from "../textures";
 import type { BuildingShell } from "../buildings";
 import { addForts } from "../forts";
 import { addBox, lambert, waypointOpen, type CityMap, type RoadRect } from "../map";
@@ -105,11 +106,9 @@ export function buildBridges(): CityMap {
     for (const pz of [-7, 7]) batch.box(bx, -1.8, pz, BRIDGE_HALF * 2 - 2, 2.6, 1.6, 0x4a4f56);
     for (let z = -11; z <= 11; z += 4) batch.box(bx, 0.03, z, 0.26, 0.02, 2, 0xd8c27a);
   }
-  const roadMat = lambert(0x3c434c);
   for (const { x, z, w, d } of BRIDGE_ROADS) {
     for (const [zc, len] of z === 0 ? [[-(RIVER + (HALF - RIVER) / 2), HALF - RIVER], [RIVER + (HALF - RIVER) / 2, HALF - RIVER]] : [[z, d]]) {
-      const road = new THREE.Mesh(new THREE.PlaneGeometry(w, z === 0 ? len : d), roadMat);
-      road.rotation.x = -Math.PI / 2;
+      const road = texturedPlane(w, z === 0 ? len : d, 0x636b74, "asphalt");
       road.position.set(x, 0.02, zc);
       group.add(road);
     }

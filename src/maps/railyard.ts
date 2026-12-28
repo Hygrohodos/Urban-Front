@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MeshBatch } from "../batch";
+import { texturedPlane } from "../textures";
 import { emitBand, makeDoor, type BuildingShell, type DoorDef, type Opening } from "../buildings";
 import { addForts } from "../forts";
 import { addBox, lambert, waypointOpen, type CityMap, type RoadRect } from "../map";
@@ -62,13 +63,10 @@ export function buildRailyard(): CityMap {
   const night = env.night;
   const extraWaypoints: Waypoint[] = [];
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(HALF * 2 + 8, HALF * 2 + 8), lambert(0x6a665e));
-  ground.rotation.x = -Math.PI / 2;
+  const ground = texturedPlane(HALF * 2 + 8, HALF * 2 + 8, 0x948f86, "concrete");
   group.add(ground);
-  const roadMat = lambert(0x3c434c);
   for (const { x, z, w, d } of RAIL_ROADS) {
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
-    road.rotation.x = -Math.PI / 2;
+    const road = texturedPlane(w, d, 0x636b74, "asphalt");
     road.position.set(x, 0.02, z);
     group.add(road);
   }
@@ -99,7 +97,9 @@ export function buildRailyard(): CityMap {
     const s = tz < 0 ? 1 : -1;
     carCenters(tz).forEach((cx, i) => {
       const color = passenger ? (i % 2 ? 0x3b5f80 : 0x4a6a8a) : freight[(i + (tz > 0 ? 2 : 0)) % freight.length];
+      batch.forceTex = "steel";
       batch.box(cx, 1.75, tz, CAR_LEN, 2.9, CAR_W, color);
+      batch.forceTex = null;
       pushBox(colliders, cx, CAR_H / 2, tz, CAR_LEN, CAR_H, CAR_W);
       batch.box(cx, CAR_H - 0.06, tz, CAR_LEN + 0.1, 0.12, CAR_W + 0.1, 0x2c3338);
       for (const bx of [-4, 4]) batch.box(cx + bx, 0.45, tz, 2.4, 0.5, CAR_W - 0.5, 0x23282c);
