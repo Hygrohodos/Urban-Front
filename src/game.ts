@@ -385,6 +385,7 @@ const JUMP_SPEED = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
 const MANTLE_MAX = 0.75 * ONE_STORY_HEIGHT;
 const STEP_HEIGHT = 0.48;
 const TURRET_RANGE = 19;
+const AUTOFIRE_KEY = "urban-front-autofire";
 const TURRET_DAMAGE = 4.2;
 const TURRET_HP = 92;
 const TURRET_REPAIR = 18;
@@ -444,15 +445,23 @@ export class Game {
   private running = false;
   private paused = false;
   private ended = false;
-  private firstPerson = false;
+  private firstPerson = true;
   private debugFocus: { x: number; z: number; cx: number; cy: number; cz: number } | null = null;
   private yaw = 0;
   private pitch = 0.12;
   private keys = new Set<string>();
   private mouseDown = false;
   private fireHeld = false;
-  private stick = { x: 0, y: 0, active: false, id: -1 };
-  private aim = { x: 0, y: 0, active: false, id: -1 };
+  private autoFirePref: boolean | null = (() => {
+    try {
+      const v = localStorage.getItem(AUTOFIRE_KEY);
+      return v === null ? null : v === "1";
+    } catch {
+      return null;
+    }
+  })();
+  private stick = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
+  private aim = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
   private actionQueued = false;
   private actionLabel = "";
   private actionHeld = false;
@@ -695,6 +704,72 @@ export class Game {
   setPaused(paused: boolean): void {
     this.paused = paused;
     if (paused && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  /** Auto-fire preference: explicit choice from localStorage, otherwise on for touch devices only. */
+  getAutoFire(): boolean {
+    return this.autoFirePref ?? this.touchMode;
+  }
+
+  setAutoFire(on: boolean): void {
+    this.autoFirePref = on;
+    try {
+      localStorage.setItem(AUTOFIRE_KEY, on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+    this.refreshAutoButton();
+  }
+
+  toggleAutoFire(): boolean {
+    this.setAutoFire(!this.getAutoFire());
+    return this.getAutoFire();
+  }
+
+  private refreshAutoButton(): void {
+    const on = this.getAutoFire();
+    const btn = $("btn-auto");
+    btn.classList.toggle("on", on);
+    btn.textContent = on ? "AUTO" : "auto";
+    const pauseBtn = document.getElementById("btn-pause-auto");
+    if (pauseBtn) pauseBtn.textContent = `Auto-Fire: ${on ? "ON" : "OFF"}`;
+  }
+
+  /** True when a visible enemy is under the crosshair, in weapon range, with a clear line of sight. */
+  private autoFireTarget(): boolean {
+    if (!this.getAutoFire() || this.paused || !this.player.alive || this.spectator() || this.mortarOverlay.visible) return false;
+    let range: number;
+    if (this.mannedTurret) {
+      if (this.mannedTurret.disabled > 0) return false;
+      range = TURRET_RANGE;
+    } else {
+      if (this.player.reload > 0) return false;
+      const w = this.currentWeapon();
+      if (w.mag <= 0) return false;
+      range = WEAPONS[w.id].range;
+    }
+    const cam = this.camera.position;
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    for (const o of this.living()) {
+      if (!o.alive || o.faction === this.player.faction) continue;
+      const ty = o.y + (o.crouch ? 0.72 : 1.12);
+      const dx = o.x - cam.x;
+      const dy = ty - cam.y;
+      const dz = o.z - cam.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d < 1 || d > range) continue;
+      const cos = (dx * dir.x + dy * dir.y + dz * dir.z) / d;
+      if (cos <= 0) continue;
+      if (Math.acos(Math.min(1, cos)) > Math.atan(0.42 / d) + 0.012) continue;
+      const head = o.y + (o.crouch ? 0.96 : 1.48);
+      if (
+        !sightBlocked(cam.x, cam.y, cam.z, o.x, ty, o.z, this.city.colliders) ||
+        !sightBlocked(cam.x, cam.y, cam.z, o.x, head, o.z, this.city.colliders)
+      )
+        return true;
+    }
+    return false;
   }
 
   setMuted(muted: boolean): void {
@@ -1739,6 +1814,7 @@ export class Game {
     st.active = true;
     st.id = t.identifier;
     this.audio.unlock();
+    this.floatJoy(kind, t.clientX, t.clientY);
     this.moveJoy(kind, t.clientX, t.clientY);
   }
 
@@ -1751,14 +1827,33 @@ export class Game {
     st.active = true;
     st.id = -2;
     this.audio.unlock();
+    this.floatJoy(kind, e.clientX, e.clientY);
     this.moveJoy(kind, e.clientX, e.clientY);
   }
 
-  /** Offset from the base centre, clamped to radius 1; the finger may be anywhere on screen. */
+  /** Re-centre the joystick ring under the touch-down point (kept inside the screen). */
+  private floatJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
+    const st = kind === "stick" ? this.stick : this.aim;
+    const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
+    baseEl.style.transition = "none";
+    baseEl.style.transform = "translate(0, 0)";
+    const rest = baseEl.getBoundingClientRect();
+    const r = rest.width / 2;
+    const pad = 6;
+    const cx = Math.max(r + pad, Math.min(window.innerWidth - r - pad, clientX));
+    const cy = Math.max(r + pad, Math.min(window.innerHeight - r - pad, clientY));
+    st.cx = cx;
+    st.cy = cy;
+    baseEl.style.transform = `translate(${cx - (rest.left + r)}px, ${cy - (rest.top + r)}px)`;
+    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transition = "none";
+  }
+
+  /** Offset from the dynamic centre, clamped to radius 1; the finger may be anywhere on screen. */
   private moveJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
-    const base = $(kind === "stick" ? "stick-base" : "aim-base").getBoundingClientRect();
-    let dx = (clientX - (base.left + base.width / 2)) / (base.width / 2);
-    let dy = (clientY - (base.top + base.height / 2)) / (base.height / 2);
+    const st0 = kind === "stick" ? this.stick : this.aim;
+    const radius = $(kind === "stick" ? "stick-base" : "aim-base").offsetWidth / 2 || 56;
+    let dx = (clientX - st0.cx) / radius;
+    let dy = (clientY - st0.cy) / radius;
     const len = Math.hypot(dx, dy) || 1;
     if (len > 1) {
       dx /= len;
@@ -1771,10 +1866,15 @@ export class Game {
   }
 
   private endJoy(kind: "stick" | "aim"): void {
-    const reset = { x: 0, y: 0, active: false, id: -1 };
+    const reset = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
     if (kind === "stick") this.stick = reset;
     else this.aim = reset;
-    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transform = "translate(0, 0)";
+    const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
+    baseEl.style.transition = "transform 0.15s ease-out";
+    baseEl.style.transform = "translate(0, 0)";
+    const knob = $(kind === "stick" ? "stick-knob" : "aim-knob");
+    knob.style.transition = "transform 0.12s ease-out";
+    knob.style.transform = "translate(0, 0)";
   }
 
   useAction(): void {
@@ -1964,7 +2064,7 @@ export class Game {
       iz /= len;
     } else if (!keyed && len > 0.001) {
       const mag = Math.min(1, len);
-      const curved = mag < 0.09 ? 0 : (mag - 0.09) / 0.91;
+      const curved = mag < 0.08 ? 0 : (mag - 0.08) / 0.92;
       ix = (ix / len) * curved;
       iz = (iz / len) * curved;
     }
@@ -1980,7 +2080,7 @@ export class Game {
       this.mannedTurret.yaw = this.yaw;
       this.mannedTurret.model.head.rotation.y = this.yaw;
       this.mannedTurret.model.head.rotation.x = -this.pitch * 0.45;
-      const wantsFire = this.mouseDown || this.fireHeld;
+      const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
       if (this.actionQueued || this.jumpQueued) {
@@ -2001,7 +2101,7 @@ export class Game {
       if (this.player.reload <= 0) this.finishReload();
     }
     const weapon = this.currentWeapon();
-    const wantsFire = this.mouseDown || this.fireHeld;
+    const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
     if (wantsFire && this.player.reload <= 0) this.tryFire(this.player, weapon, true);
     this.tryPickup();
     if (this.actionQueued) {
@@ -2145,7 +2245,11 @@ export class Game {
       }
     }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
-    const visualOrigin = fromPlayer && (this.firstPerson || this.adsT > 0.35) ? this.viewMuzzle() : origin;
+    let visualOrigin = origin;
+    if (fromPlayer) {
+      if (this.firstPerson || this.adsT > 0.35) visualOrigin = this.viewMuzzle();
+      else if (!this.mannedTurret) visualOrigin = this.thirdPersonMuzzle();
+    }
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
     if (hitActor) {
       const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
@@ -4683,8 +4787,9 @@ export class Game {
     }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
-    const mx = (ix * cos - iz * sin) * speed * dt;
-    const mz = (-ix * sin - iz * cos) * speed * dt;
+    // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
+    const mx = (-ix * cos - iz * sin) * speed * dt;
+    const mz = (ix * sin - iz * cos) * speed * dt;
     this.moveActor(this.player, mx, mz);
 
     const steps = 4;
@@ -5056,7 +5161,7 @@ export class Game {
     this.mantle = null;
     this.mouseDown = false;
     this.fireHeld = false;
-    this.stick = { x: 0, y: 0, active: false, id: -1 };
+    this.endJoy("stick");
     const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
     pit.aimX = aim.x;
     pit.aimZ = aim.z;
@@ -6032,6 +6137,15 @@ export class Game {
     }
   }
 
+  /** World position of the third-person model's weapon muzzle (its muzzle flash mesh). */
+  private thirdPersonMuzzle(): THREE.Vector3 {
+    const model = this.player.model;
+    model.root.position.set(this.player.x, this.player.y, this.player.z);
+    model.root.rotation.y = this.yaw;
+    model.root.updateMatrixWorld(true);
+    return model.flash.getWorldPosition(new THREE.Vector3());
+  }
+
   private viewMuzzle(): THREE.Vector3 {
     this.camera.updateMatrixWorld();
     this.viewmodel.updateMatrixWorld(true);
@@ -6854,6 +6968,7 @@ export class Game {
 
     this.drawMinimap();
     $("btn-mute").textContent = this.save.muted ? "OFF" : "SND";
+    this.refreshAutoButton();
     if (this.spectator()) {
       const blueAlive = this.commanders().filter((c) => c.faction === "blue" && c.alive).length;
       const redAlive = this.commanders().filter((c) => c.faction === "red" && c.alive).length;

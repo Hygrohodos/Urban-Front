@@ -103,7 +103,33 @@ function buyUpgrade(id: UpgradeId): boolean {
   return true;
 }
 
+// True while the Armory is open on top of the in-match pause screen.
+let armoryFromPause = false;
+
+function setArmoryContext(fromPause: boolean): void {
+  armoryFromPause = fromPause;
+  show(document.getElementById("armory-note")!, fromPause);
+  show(document.getElementById("btn-armory-deploy")!, !fromPause);
+}
+
+function refreshPause(): void {
+  document.getElementById("btn-pause-auto")!.textContent = `Auto-Fire: ${game?.getAutoFire() ? "ON" : "OFF"}`;
+  document.getElementById("btn-pause-mute")!.textContent = `Mute: ${save.muted ? "ON" : "OFF"}`;
+}
+
+function openPause(): void {
+  game?.setPaused(true);
+  refreshPause();
+  show(pause, true);
+}
+
+function closePause(): void {
+  game?.setPaused(false);
+  show(pause, false);
+}
+
 function openMenu(): void {
+  setArmoryContext(false);
   game?.stop();
   show(menu, true);
   show(armory, false);
@@ -366,18 +392,36 @@ document.getElementById("btn-help-back")!.addEventListener("click", () => {
 });
 document.getElementById("btn-armory-back")!.addEventListener("click", () => {
   show(armory, false);
+  if (armoryFromPause) {
+    setArmoryContext(false);
+    refreshPause();
+    show(pause, true);
+    return;
+  }
   if (results.classList.contains("hidden")) show(menu, true);
   else show(results, true);
   refreshMenu();
 });
 document.getElementById("btn-armory-deploy")!.addEventListener("click", () => deploy());
-document.getElementById("btn-pause")!.addEventListener("click", () => {
-  game?.setPaused(true);
-  show(pause, true);
-});
-document.getElementById("btn-resume")!.addEventListener("click", () => {
-  game?.setPaused(false);
+document.getElementById("btn-pause")!.addEventListener("click", () => openPause());
+document.getElementById("btn-resume")!.addEventListener("click", () => closePause());
+document.getElementById("btn-pause-loadout")!.addEventListener("click", () => {
+  setArmoryContext(true);
+  renderArmory();
   show(pause, false);
+  show(armory, true);
+});
+const toggleAuto = () => {
+  game?.toggleAutoFire();
+  refreshPause();
+};
+document.getElementById("btn-pause-auto")!.addEventListener("click", toggleAuto);
+document.getElementById("btn-auto")!.addEventListener("click", toggleAuto);
+document.getElementById("btn-pause-mute")!.addEventListener("click", () => {
+  save.muted = !save.muted;
+  writeSave(save);
+  game?.setMuted(save.muted);
+  refreshPause();
 });
 document.getElementById("btn-quit")!.addEventListener("click", () => openMenu());
 document.getElementById("btn-mute")!.addEventListener("click", () => {
@@ -394,10 +438,9 @@ document.getElementById("btn-result-armory")!.addEventListener("click", () => {
 document.getElementById("btn-result-menu")!.addEventListener("click", () => openMenu());
 
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Escape" && game && !hud.classList.contains("hidden")) {
-    const paused = pause.classList.contains("hidden");
-    game.setPaused(paused);
-    show(pause, paused);
+  if (e.code === "Escape" && game && !hud.classList.contains("hidden") && !armoryFromPause && results.classList.contains("hidden")) {
+    if (pause.classList.contains("hidden")) openPause();
+    else closePause();
   }
 });
 

@@ -158,6 +158,9 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   pointer-events: auto; min-width: 42px; min-height: 36px; border-radius: 10px;
   border: 1px solid var(--line); background: rgba(0, 0, 0, 0.45); cursor: pointer;
 }
+.icon-btn.on { background: rgba(226, 177, 90, 0.85); color: #1a1408; border-color: transparent; font-weight: 800; }
+#btn-auto { font-size: 11px; letter-spacing: 0.04em; }
+.armory-note { margin: 0 0 10px; color: var(--amber); font-size: 13px; font-weight: 700; text-align: center; }
 .coin-pill.small { padding: 4px 8px; }
 
 .crosshair {
@@ -307,7 +310,7 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 .stick-base, .stick-knob { pointer-events: none; }
 .aim-cluster { pointer-events: none; }
 .stick-zone {
-  position: absolute; left: 0; bottom: 0; width: 46%; height: 58%;
+  position: absolute; left: 0; bottom: 0; width: 44%; height: 70%; z-index: 1;
 }
 .stick-base {
   position: absolute; left: calc(28px + var(--safe-left)); bottom: calc(28px + var(--safe-bottom));
@@ -324,11 +327,13 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   background: rgba(255, 255, 255, 0.55);
 }
 .aim-cluster {
-  position: absolute; right: calc(16px + var(--safe-right)); bottom: calc(18px + var(--safe-bottom));
+  position: absolute; right: calc(16px + var(--safe-right)); bottom: calc(150px + var(--safe-bottom));
   display: flex; flex-direction: column; align-items: center; gap: 12px;
 }
-.aim-zone { position: relative; width: 118px; height: 118px; }
-.aim-base { position: relative; left: 0; right: auto; bottom: auto; top: auto; }
+.aim-zone { position: absolute; right: 0; bottom: 0; width: 44%; height: 70%; z-index: 1; }
+.aim-base { left: auto; right: calc(16px + var(--safe-right)); bottom: calc(18px + var(--safe-bottom)); }
+/* Buttons always sit above the (enlarged) joystick zones. */
+.touch-btn, .aim-cluster, .action-btn { z-index: 3; }
 .touch-btn.reload { width: 72px; height: 36px; }
 .touch-btn.fire {
   position: absolute; right: calc(148px + var(--safe-right)); bottom: calc(78px + var(--safe-bottom));
@@ -391,7 +396,7 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 }
 
 @media (orientation: portrait) and (max-width: 820px) {
-  .stick-base, .aim-zone { width: 108px; height: 108px; }
+  .stick-base { width: 108px; height: 108px; }
   .touch-btn.grenade { bottom: calc(148px + var(--safe-bottom)); }
   .prompt { bottom: 34%; }
   .action-btn { bottom: calc(78px + var(--safe-bottom)); }
@@ -406,11 +411,9 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .match-meta strong { font-size: 16px; }
   .match-meta span { font-size: 10px; }
   #minimap { width: 84px; height: 84px; }
-  .stick-base, .aim-zone { width: 96px; height: 96px; }
-  .stick-base { bottom: 14px; }
+  .stick-base { width: 96px; height: 96px; bottom: 14px; }
   .touch-btn.grenade { left: calc(34px + var(--safe-left)); bottom: 118px; width: 78px; height: 36px; }
-  .aim-base { bottom: auto; top: auto; }
-  .aim-cluster { bottom: 10px; gap: 10px; }
+  .aim-cluster { bottom: calc(122px + var(--safe-bottom)); gap: 10px; }
   .touch-btn.reload { height: 32px; }
   .touch-btn.fire { right: calc(124px + var(--safe-right)); bottom: 58px; height: 46px; }
   .touch-btn.jump { right: calc(124px + var(--safe-right)); bottom: 10px; }
