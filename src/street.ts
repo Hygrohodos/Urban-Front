@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type { AABB, CoverPoint, LadderDef, Waypoint } from "./types";
 import { MeshBatch } from "./batch";
+import { addHeadlights } from "./world/lights";
 
 const ONE_STORY_HEIGHT = 4;
 
@@ -72,7 +73,7 @@ const RUBBER = 0x1a1d20;
 const TRIM = 0x2a3136;
 const LAMP = 0xd8c27a;
 
-function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, h: number, d: number): void {
+export function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, h: number, d: number): void {
   colliders.push({
     minX: x - w / 2,
     maxX: x + w / 2,
@@ -83,7 +84,7 @@ function pushBox(colliders: AABB[], x: number, y: number, z: number, w: number, 
   });
 }
 
-function addLadderMesh(
+export function addLadderMesh(
   batch: MeshBatch,
   ladders: LadderDef[],
   id: string,
@@ -123,7 +124,7 @@ function wheels(batch: MeshBatch, x: number, z: number, alongZ: boolean, length:
   for (const [wx, wz] of spots) batch.box(wx, 0.32, wz, alongZ ? 0.28 : 0.62, 0.52, alongZ ? 0.62 : 0.28, RUBBER);
 }
 
-function addVehicle(
+export function addVehicle(
   batch: MeshBatch,
   colliders: AABB[],
   cover: CoverPoint[],
@@ -200,6 +201,7 @@ function addVehicle(
     pushBox(colliders, cabCenterX, spec.roof / 2, cabCenterZ, cabW, spec.roof, cabD);
   }
 
+  addHeadlights(batch, x, z, alongZ, length, width, 1);
   cover.push({ x: x + (alongZ ? width / 2 + 1.3 : 0), z: z + (alongZ ? 0 : width / 2 + 1.3) });
   vehicles.push({
     id,
@@ -220,7 +222,7 @@ function addVehicle(
   });
 }
 
-function addSmallBuilding(
+export function addSmallBuilding(
   batch: MeshBatch,
   colliders: AABB[],
   ladders: LadderDef[],
@@ -268,7 +270,7 @@ function addSmallBuilding(
   buildings.push({ id, kind, x, z, roofY: h, ladder, approachX, approachZ, faceYaw });
 }
 
-function addFenceRun(
+export function addFenceRun(
   batch: MeshBatch,
   colliders: AABB[],
   x0: number,

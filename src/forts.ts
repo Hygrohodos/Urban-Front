@@ -74,15 +74,25 @@ const SANDBAG = 0xb7a27a;
 const DECK = 0x5c656c;
 const CRATE = 0x6b5a3e;
 
-const SPECS: FortSpec[] = [
-  { baseId: "blue-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
-  { baseId: "red-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
-  { baseId: "plaza", halfX: 7.3, halfZ: 7.3, gate: 4.2, sides: ["n", "s", "e", "w"] },
-  { baseId: "comms", halfX: 6.7, halfZ: 6.7, gate: 3.8, sides: ["n", "s", "e", "w"] },
-  { baseId: "depot", halfX: 6.5, halfZ: 6.5, gate: 3.8, sides: ["n", "s", "e", "w"] },
-  { baseId: "north-crossing", halfX: 6.5, halfZ: 6.5, gate: 3.8, sides: ["n", "s", "e", "w"] },
-  { baseId: "outpost", halfX: 6.5, halfZ: 6.5, gate: 3.8, sides: ["n", "s", "e", "w"] },
-];
+/** Home-base footprint: slightly larger, and carries the mortar pit on maps that have mortars. */
+const HQ_FORT = { halfX: 7.8, halfZ: 6.9, gate: 4.0 };
+/**
+ * THE standardised capturable ground-base fort. Every non-HQ ground base on every map uses exactly this
+ * footprint and layout: four flush-stair corner towers with chest-height manned-only turrets, sandbag
+ * cover, a Resupply station and a hold-to-heal Medic station.
+ */
+export const STANDARD_FORT = { halfX: 6.5, halfZ: 6.5, gate: 3.8 };
+const STATION_SPOT = { hq: { x: 5.55, z: 3.15 }, standard: { x: 4.25, z: 3.15 } };
+
+export interface FortOptions {
+  /** Build the manned mortar pit inside each HQ fort. */
+  mortars: boolean;
+}
+
+function specFor(base: BaseDef): FortSpec {
+  const size = base.id.endsWith("hq") ? HQ_FORT : STANDARD_FORT;
+  return { baseId: base.id, ...size, sides: ["n", "s", "e", "w"] };
+}
 
 function addSolid(
   batch: MeshBatch,
@@ -119,6 +129,7 @@ export function addForts(
   cover: CoverPoint[],
   bases: BaseDef[],
   groundHeight: (x: number, z: number) => number,
+  options: FortOptions = { mortars: true },
 ): FortBuild {
   const batch = new MeshBatch();
   const forts: FortAnchor[] = [];
@@ -127,9 +138,9 @@ export function addForts(
   const mortars: MortarAnchor[] = [];
   const waypoints: Waypoint[] = [];
 
-  for (const spec of SPECS) {
-    const base = bases.find((b) => b.id === spec.baseId);
-    if (!base) continue;
+  for (const base of bases) {
+    if (base.fort === "none") continue;
+    const spec = specFor(base);
     const baseY = groundHeight(base.x, base.z);
     const gates: FortAnchor["gates"] = [];
     const corners: FortAnchor["corners"] = [];
@@ -246,7 +257,7 @@ export function addForts(
 
     // Home bases get a player-manned mortar pit: a sandbag ring tucked into the quarter that holds no
     // stairs, station, or gate lane. Blue's sits south-east of center, Red's north-west (point mirror).
-    if (spec.baseId === "blue-hq" || spec.baseId === "red-hq") {
+    if (options.mortars && (spec.baseId === "blue-hq" || spec.baseId === "red-hq")) {
       const sign = spec.baseId === "blue-hq" ? 1 : -1;
       const px = base.x + sign * MORTAR_OFFSET.x;
       const pz = base.z + sign * MORTAR_OFFSET.z;
@@ -259,16 +270,7 @@ export function addForts(
       mortars.push({ id: `${base.id}-mortar`, baseId: base.id, faction: sign === 1 ? "blue" : "red", x: px, y: baseY, z: pz });
     }
 
-    const stationSpot: Record<string, { x: number; z: number }> = {
-      "blue-hq": { x: 5.55, z: 3.15 },
-      "red-hq": { x: 5.55, z: 3.15 },
-      plaza: { x: 4.85, z: 3.45 },
-      comms: { x: 4.25, z: 3.15 },
-      depot: { x: 3.15, z: 2.45 },
-      "north-crossing": { x: 4.25, z: 3.15 },
-      outpost: { x: 4.15, z: 2.85 },
-    };
-    const spot = stationSpot[spec.baseId] ?? { x: 3.2, z: 2.6 };
+    const spot = base.id.endsWith("hq") ? STATION_SPOT.hq : STATION_SPOT.standard;
     const placed: Array<["resupply" | "medic", number, number]> = [
       ["resupply", base.x - spot.x, base.z - spot.z],
       ["medic", base.x + spot.x, base.z + spot.z],

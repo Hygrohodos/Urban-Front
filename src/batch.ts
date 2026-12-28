@@ -28,7 +28,8 @@ export class MeshBatch {
         mat = new THREE.MeshLambertMaterial({
           color,
           emissive,
-          emissiveIntensity: emissive ? 0.45 : 0,
+          // Bright (lamp / window) glows burn hotter than the faint blue window tint.
+          emissiveIntensity: emissive ? (((emissive >> 16) & 255) > 0xa0 ? 1.1 : 0.45) : 0,
         });
         this.mats.set(key, mat);
       }

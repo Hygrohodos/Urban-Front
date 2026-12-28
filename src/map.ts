@@ -2,8 +2,63 @@ import * as THREE from "three";
 import { MeshBatch } from "./batch";
 import { addLargeBuilding, type BuildingShell, type DoorDef } from "./buildings";
 import { addForts, type FortAnchor, type MortarAnchor, type StationAnchor, type TurretAnchor } from "./forts";
-import { addStreetDetail, type BuildingAnchor, type FenceAnchor, type TankAnchor, type VehicleAnchor } from "./street";
+import { addFenceRun, addStreetDetail, type BuildingAnchor, type FenceAnchor, type TankAnchor, type VehicleAnchor } from "./street";
 import type { AABB, BaseDef, CoverPoint, LadderDef, PickupDef, Waypoint } from "./types";
+import { env, type LampDef } from "./world/env";
+import { addStreetLight } from "./world/lights";
+
+export type MapId = "residential" | "mainstreet" | "docks";
+
+/** Zipline cable between two crane decks (world coordinates, ends at standing height). */
+export interface ZipDef {
+  id: string;
+  fromBase: string;
+  toBase: string;
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+}
+
+/** Where an actor can grab a zipline end ("USE ZIPLINE"). One station per cable end. */
+export interface ZipStation {
+  id: string;
+  zipId: string;
+  end: "a" | "b";
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Parachute rack beside a crane's Resupply station. */
+export interface ChuteStation {
+  id: string;
+  baseId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Where a ground unit starts climbing a crane, and the positions an AI actor passes through on the way up. */
+export interface CraneRoute {
+  baseId: string;
+  approachX: number;
+  approachZ: number;
+  path: Array<{ x: number; y: number; z: number }>;
+}
+
+/** Elevated point from which AI actors jump with a parachute, and where they aim to land. */
+export interface DropPoint {
+  id: string;
+  baseId: string;
+  x: number;
+  y: number;
+  z: number;
+  /** Ground landing targets (ship deck, dock, container yard) this jump point can reach. */
+  landings: Array<{ x: number; z: number; label: string }>;
+}
 
 /** Height of a standard one-story building, in world units. */
 export const ONE_STORY_HEIGHT = 4;
@@ -29,11 +84,25 @@ export interface CityMap {
   roads: RoadRect[];
   groundHeight: (x: number, z: number) => number;
   half: number;
+  id: MapId;
+  name: string;
+  night: boolean;
+  /** Light sources the night rig lights up near the player. */
+  lamps: LampDef[];
+  mortarsEnabled: boolean;
+  zips: ZipDef[];
+  zipStations: ZipStation[];
+  chuteStations: ChuteStation[];
+  dropPoints: DropPoint[];
+  /** Minimap rectangles drawn as water. */
+  water: RoadRect[];
+  /** Ladder routes AI actors use to reach elevated bases. */
+  craneRoutes: CraneRoute[];
 }
 
-const lambert = (color: number) => new THREE.MeshLambertMaterial({ color });
+export const lambert = (color: number) =>new THREE.MeshLambertMaterial({ color });
 
-function addBox(
+export function addBox(
   batch: MeshBatch,
   colliders: AABB[],
   x: number,
@@ -58,13 +127,17 @@ function addBox(
   }
 }
 
-function windows(batch: MeshBatch, x: number, z: number, w: number, h: number, d: number, yBase: number): void {
+export function windows(batch: MeshBatch, x: number, z: number, w: number, h: number, d: number, yBase: number): void {
   const rows = Math.max(2, Math.floor(h / 2.4));
   for (let r = 0; r < rows; r++) {
     const y = yBase + 1.3 + r * 2.2;
     if (y > yBase + h - 0.8) break;
-    batch.box(x, y, z + d / 2 + 0.02, w * 0.72, 0.55, 0.08, 0x1b2836, 0x24384c);
-    batch.box(x, y, z - d / 2 - 0.02, w * 0.72, 0.55, 0.08, 0x1b2836, 0x24384c);
+    // At night every other window glows warm; the rest stay dark.
+    const lit = env.night && (r + Math.round(x + z)) % 2 === 0;
+    const glass = lit ? 0xffd890 : 0x1b2836;
+    const glow = lit ? 0xffc060 : 0x24384c;
+    batch.box(x, y, z + d / 2 + 0.02, w * 0.72, 0.55, 0.08, glass, glow);
+    batch.box(x, y, z - d / 2 - 0.02, w * 0.72, 0.55, 0.08, glass, glow);
   }
 }
 
@@ -251,20 +324,48 @@ export function buildCity(): CityMap {
 
   const street = addStreetDetail(group, colliders, cover, ladders);
 
-  // Streetlamps
+  // Street lights: on both sidewalks mid-block and on every intersection corner. They skip anything that
+  // would sit in front of a door or ladder, or inside a collider.
+  const lamps: LampDef[] = [];
+  const lampSpots: Array<[number, number, number, number]> = [];
+  for (const line of STREET_LINES) {
+    for (const side of [-1, 1]) {
+      for (const t of [-48, -16, 16, 48]) lampSpots.push([line + side * 9.3, t, -side, 0]);
+      // Cross-street lamps stay clear of the yard-fence gate gaps at x = +/-16.
+      for (const t of [-48, -22, 22, 48]) lampSpots.push([t, line + side * 9.3, 0, -side]);
+      for (const cross of STREET_LINES) {
+        for (const sideB of [-1, 1]) lampSpots.push([line + side * 9.3, cross + sideB * 9.3, -side, 0]);
+      }
+    }
+  }
+  const seenLamp = new Set<string>();
+  for (const [x, z, ax, az] of lampSpots) {
+    const key = `${x},${z}`;
+    if (seenLamp.has(key) || Math.abs(x) > half - 3 || Math.abs(z) > half - 3) continue;
+    seenLamp.add(key);
+    const nearDoor = doors.some((d) => Math.hypot(d.x - x, d.z - z) < 2.8);
+    const nearLadder = ladders.some((l) => Math.hypot(l.x - x, l.z - z) < 2.4);
+    const blocked = colliders.some((c) => x > c.minX - 0.9 && x < c.maxX + 0.9 && z > c.minZ - 0.9 && z < c.maxZ + 0.9 && c.maxY > 0.5);
+    if (nearDoor || nearLadder || blocked) continue;
+    addStreetLight(batch, colliders, lamps, x, z, ax, az);
+  }
+
+  // Driveways / front walks: dropped-curb concrete pads across the sidewalk by the inner buildings' doors.
   for (const [x, z] of [
-    [-8.6, -24.6],
-    [8.6, -24.6],
-    [-8.6, 24.6],
-    [8.6, 24.6],
-    [-24.6, -8.6],
-    [24.6, -8.6],
-    [-24.6, 8.6],
-    [24.6, 8.6],
+    [-22.6, -16],
+    [22.6, -16],
+    [-22.6, 16],
+    [22.6, 16],
   ] as Array<[number, number]>) {
-    batch.box(x, 2.1, z, 0.16, 4.2, 0.16, 0x2a3136);
-    batch.box(x, 4.2, z, 0.5, 0.18, 0.5, 0xffe2a8, 0xffc978);
-    colliders.push({ minX: x - 0.2, maxX: x + 0.2, minZ: z - 0.2, maxZ: z + 0.2, minY: 0, maxY: 4.2 });
+    batch.box(x, 0.05, z, 3.2, 0.05, 3.4, 0x8d887c);
+  }
+  // Low residential yard fences on the street-facing sidewalk of each inner building, with a gate gap.
+  for (const bx of [-16, 16]) {
+    for (const sz of [-1, 1]) {
+      const fz = sz * 9.9;
+      addFenceRun(batch, colliders, bx - 4.6, fz, bx - 1.6, fz, 1.08, "low");
+      addFenceRun(batch, colliders, bx + 1.6, fz, bx + 4.6, fz, 1.08, "low");
+    }
   }
 
   // Boundary walls
@@ -290,7 +391,7 @@ export function buildCity(): CityMap {
   group.add(tower, dish);
   colliders.push({ minX: -43.2, maxX: -40.8, minZ: 8.4, maxZ: 10.8, minY: 0, maxY: 16 });
 
-  const fortBuild = addForts(group, colliders, cover, BASE_DEFS, groundHeight);
+  const fortBuild = addForts(group, colliders, cover, BASE_DEFS, groundHeight, { mortars: true });
   batch.finish(group);
 
   const bases: BaseDef[] = BASE_DEFS.map((def) => ({ ...def }));
@@ -358,11 +459,22 @@ export function buildCity(): CityMap {
     roads: ROADS,
     groundHeight,
     half,
+    id: "residential",
+    name: "Residential Block",
+    night: env.night,
+    lamps,
+    mortarsEnabled: true,
+    zips: [],
+    zipStations: [],
+    chuteStations: [],
+    dropPoints: [],
+    water: [],
+    craneRoutes: [],
   };
 }
 
-function waypointOpen(wp: Waypoint, colliders: AABB[], shells: BuildingShell[]): boolean {
-  const gy = groundHeight(wp.x, wp.z);
+export function waypointOpen(wp: Waypoint, colliders: AABB[], shells: BuildingShell[], ground: (x: number, z: number) => number = groundHeight): boolean {
+  const gy = ground(wp.x, wp.z);
   for (const shell of shells) {
     if (wp.x > shell.minX - 0.7 && wp.x < shell.maxX + 0.7 && wp.z > shell.minZ - 0.7 && wp.z < shell.maxZ + 0.7) return false;
   }

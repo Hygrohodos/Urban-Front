@@ -4769,6 +4769,7 @@ export class Game {
     pit.phase = "flight";
     pit.shots += 1;
     this.audio.gun("rocket");
+    this.incomingShell(pit.aimX, pit.aimZ, pit.shell.duration);
     this.log("mortar", `${pit.id} fired at ${pit.aimX.toFixed(1)},${pit.aimZ.toFixed(1)} (${pit.shell.duration.toFixed(1)}s flight).`);
   }
 
