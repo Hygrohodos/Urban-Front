@@ -1,0 +1,22 @@
+{
+  "name": "urban-front",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Urban Front — a mobile-first 3D base-capture shooter",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "node tests/playtest.mjs"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}
