@@ -1,0 +1,290 @@
+import type * as THREE from "three";
+import { MeshBatch } from "./batch";
+import type { AABB, BaseDef, CoverPoint, Waypoint } from "./types";
+
+export interface TurretAnchor {
+  id: string;
+  baseId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
+export interface FortAnchor {
+  baseId: string;
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+  baseY: number;
+  gates: Array<{ x: number; z: number; ix: number; iz: number; ox: number; oz: number }>;
+  corners: Array<{ x: number; y: number; z: number; stairX: number; stairZ: number; deckX: number; deckZ: number }>;
+}
+
+export interface StationAnchor {
+  id: string;
+  kind: "resupply" | "medic";
+  baseId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface FortBuild {
+  forts: FortAnchor[];
+  turrets: TurretAnchor[];
+  stations: StationAnchor[];
+  waypoints: Waypoint[];
+}
+
+interface FortSpec {
+  baseId: string;
+  halfX: number;
+  halfZ: number;
+  gate: number;
+  sides: Array<"n" | "s" | "e" | "w">;
+}
+
+const WALL_H = 1.32;
+const WALL_T = 0.52;
+const PLAT = 2.36;
+const PLAT_H = 2.24;
+const STEP_COUNT = 6;
+const STEP_DEPTH = 0.4;
+const STEP_WIDTH = 1.22;
+const CONCRETE = 0x8a8478;
+const CONCRETE_DARK = 0x6f6a60;
+const SANDBAG = 0xb7a27a;
+const DECK = 0x5c656c;
+const CRATE = 0x6b5a3e;
+
+const SPECS: FortSpec[] = [
+  { baseId: "blue-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
+  { baseId: "red-hq", halfX: 7.8, halfZ: 6.9, gate: 4.0, sides: ["n", "s", "e", "w"] },
+  { baseId: "plaza", halfX: 7.3, halfZ: 7.3, gate: 4.2, sides: ["n", "s", "e", "w"] },
+  { baseId: "comms", halfX: 6.7, halfZ: 6.7, gate: 3.8, sides: ["n", "s", "e", "w"] },
+  { baseId: "depot", halfX: 5.7, halfZ: 5.7, gate: 3.6, sides: ["n", "s", "e", "w"] },
+  { baseId: "overpass", halfX: 6.5, halfZ: 4.9, gate: 3.6, sides: ["e", "w"] },
+  { baseId: "outpost", halfX: 6.5, halfZ: 6.5, gate: 3.8, sides: ["n", "s", "e", "w"] },
+];
+
+function addSolid(
+  batch: MeshBatch,
+  colliders: AABB[],
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  h: number,
+  d: number,
+  color: number,
+): void {
+  batch.box(x, y, z, w, h, d, color);
+  colliders.push({
+    minX: x - w / 2,
+    maxX: x + w / 2,
+    minZ: z - d / 2,
+    maxZ: z + d / 2,
+    minY: y - h / 2,
+    maxY: y + h / 2,
+  });
+}
+
+function sidePoint(spec: FortSpec, base: BaseDef, side: "n" | "s" | "e" | "w", along: number, outward: number): { x: number; z: number } {
+  if (side === "n") return { x: base.x + along, z: base.z + spec.halfZ + outward };
+  if (side === "s") return { x: base.x + along, z: base.z - spec.halfZ - outward };
+  if (side === "e") return { x: base.x + spec.halfX + outward, z: base.z + along };
+  return { x: base.x - spec.halfX - outward, z: base.z + along };
+}
+
+export function addForts(
+  group: THREE.Group,
+  colliders: AABB[],
+  cover: CoverPoint[],
+  bases: BaseDef[],
+  groundHeight: (x: number, z: number) => number,
+): FortBuild {
+  const batch = new MeshBatch();
+  const forts: FortAnchor[] = [];
+  const turrets: TurretAnchor[] = [];
+  const stations: StationAnchor[] = [];
+  const waypoints: Waypoint[] = [];
+
+  for (const spec of SPECS) {
+    const base = bases.find((b) => b.id === spec.baseId);
+    if (!base) continue;
+    const baseY = groundHeight(base.x, base.z);
+    const gates: FortAnchor["gates"] = [];
+    const corners: FortAnchor["corners"] = [];
+
+    for (const side of ["n", "s", "e", "w"] as Array<"n" | "s" | "e" | "w">) {
+      const horizontal = side === "n" || side === "s";
+      const span = horizontal ? spec.halfX : spec.halfZ;
+      const gated = spec.sides.includes(side);
+      if (!gated) {
+        const wallSpan = Math.max(1.2, span * 2 - PLAT);
+        const p = sidePoint(spec, base, side, 0, 0);
+        const w = horizontal ? wallSpan : WALL_T;
+        const d = horizontal ? WALL_T : wallSpan;
+        addSolid(batch, colliders, p.x, baseY + WALL_H / 2, p.z, w, WALL_H, d, CONCRETE);
+        batch.box(p.x, baseY + WALL_H + 0.06, p.z, w + 0.08, 0.12, d + 0.08, CONCRETE_DARK);
+        continue;
+      }
+      const gap = spec.gate / 2;
+      const inner = PLAT * 0.52;
+      const seg = Math.max(0.7, span - gap - inner);
+      const mid = gap + seg / 2;
+      for (const sign of [-1, 1]) {
+        const along = sign * mid;
+        const p = sidePoint(spec, base, side, along, 0);
+        const w = horizontal ? seg : WALL_T;
+        const d = horizontal ? WALL_T : seg;
+        addSolid(batch, colliders, p.x, baseY + WALL_H / 2, p.z, w, WALL_H, d, CONCRETE);
+        batch.box(p.x, baseY + WALL_H + 0.06, p.z, w + 0.08, 0.12, d + 0.08, CONCRETE_DARK);
+      }
+      const gate = sidePoint(spec, base, side, 0, 0);
+      const outsideDist = spec.baseId.endsWith("hq") && ((spec.baseId === "blue-hq" && side === "s") || (spec.baseId === "red-hq" && side === "n")) ? 1.15 : 2.3;
+      const outside =
+        side === "n" ? { x: gate.x, z: gate.z + outsideDist }
+        : side === "s" ? { x: gate.x, z: gate.z - outsideDist }
+        : side === "e" ? { x: gate.x + outsideDist, z: gate.z }
+        : { x: gate.x - outsideDist, z: gate.z };
+      const inside =
+        side === "n" ? { x: gate.x, z: gate.z - 2.1 }
+        : side === "s" ? { x: gate.x, z: gate.z + 2.1 }
+        : side === "e" ? { x: gate.x - 2.1, z: gate.z }
+        : { x: gate.x + 2.1, z: gate.z };
+      gates.push({ x: gate.x, z: gate.z, ix: inside.x, iz: inside.z, ox: outside.x, oz: outside.z });
+      waypoints.push({ x: outside.x, z: outside.z }, { x: gate.x, z: gate.z }, { x: inside.x, z: inside.z });
+      const postA = sidePoint(spec, base, side, gap + 0.18, 0);
+      const postB = sidePoint(spec, base, side, -(gap + 0.18), 0);
+      addSolid(batch, colliders, postA.x, baseY + 1.05, postA.z, 0.38, 2.1, 0.38, CONCRETE_DARK);
+      addSolid(batch, colliders, postB.x, baseY + 1.05, postB.z, 0.38, 2.1, 0.38, CONCRETE_DARK);
+    }
+
+    const cornerSigns: Array<[number, number]> = [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ];
+    cornerSigns.forEach(([sx, sz], index) => {
+      const cx = base.x + sx * (spec.halfX - PLAT / 2);
+      const cz = base.z + sz * (spec.halfZ - PLAT / 2);
+      const top = baseY + PLAT_H;
+      addSolid(batch, colliders, cx, baseY + PLAT_H / 2, cz, PLAT, PLAT_H, PLAT, DECK);
+
+      const outerX = cx + sx * (PLAT / 2 - 0.12);
+      const outerZ = cz + sz * (PLAT / 2 - 0.12);
+      addSolid(batch, colliders, outerX, top + 0.38, cz, 0.22, 0.76, PLAT - 0.1, CONCRETE);
+      addSolid(batch, colliders, cx, top + 0.38, outerZ, PLAT - 0.1, 0.76, 0.22, CONCRETE);
+
+      const alongZ = spec.halfZ - PLAT >= spec.halfX - PLAT;
+      const rise = PLAT_H / STEP_COUNT;
+      const edge = alongZ ? cz - sz * (PLAT / 2) : cx - sx * (PLAT / 2);
+      const inward = alongZ ? -sz : -sx;
+      for (let i = 0; i < STEP_COUNT; i++) {
+        const h = rise * (i + 1);
+        const dist = (STEP_COUNT - 1 - i) * STEP_DEPTH + STEP_DEPTH / 2;
+        const along = edge + inward * dist;
+        const stepX = alongZ ? cx : along;
+        const stepZ = alongZ ? along : cz;
+        const w = alongZ ? STEP_WIDTH : STEP_DEPTH;
+        const d = alongZ ? STEP_DEPTH : STEP_WIDTH;
+        addSolid(batch, colliders, stepX, baseY + h / 2, stepZ, w, h, d, CONCRETE_DARK);
+      }
+      const footDist = STEP_COUNT * STEP_DEPTH + 0.55;
+      const deckDist = 0.55;
+      const stairX = alongZ ? cx : edge + inward * footDist;
+      const stairZ = alongZ ? edge + inward * footDist : cz;
+      const deckX = alongZ ? cx : edge - inward * deckDist;
+      const deckZ = alongZ ? edge - inward * deckDist : cz;
+
+      const yaw = Math.atan2(sx, sz);
+      turrets.push({
+        id: `${base.id}-t${index}`,
+        baseId: base.id,
+        x: cx,
+        y: top,
+        z: cz,
+        yaw,
+      });
+      corners.push({ x: cx, y: top, z: cz, stairX, stairZ, deckX, deckZ });
+      cover.push({ x: cx - sx * 1.7, z: cz - sz * 1.7 });
+    });
+
+    // The overpass fort is shallow, so the usual north/south crates sit on two stair lanes.
+    const bags: Array<[number, number, number, number]> =
+      spec.baseId === "overpass"
+        ? [
+            [base.x - 1.7, base.z - 1.35, 1.55, 0.76],
+            [base.x + 1.7, base.z + 1.35, 1.55, 0.76],
+            [base.x - 1.7, base.z + 1.35, 0.76, 1.55],
+            [base.x + 1.7, base.z - 1.35, 0.76, 1.55],
+          ]
+        : [
+            [base.x - 2.5, base.z - 2.3, 2.3, 0.85],
+            [base.x + 2.5, base.z + 2.3, 2.3, 0.85],
+            [base.x - 2.4, base.z + 2.5, 0.85, 2.2],
+            [base.x + 2.4, base.z - 2.5, 0.85, 2.2],
+          ];
+    for (const [x, z, w, d] of bags) {
+      addSolid(batch, colliders, x, baseY + 0.52, z, w, 1.04, d, SANDBAG);
+      cover.push({ x: x + (w > d ? 0 : 1.25), z: z + (d > w ? 0 : 1.25) });
+    }
+    if (spec.baseId === "overpass") {
+      addSolid(batch, colliders, base.x, baseY + 0.55, base.z - 1.7, 1.05, 1.1, 1.05, CRATE);
+      addSolid(batch, colliders, base.x, baseY + 0.55, base.z + 1.7, 1.05, 1.1, 1.05, CRATE);
+      cover.push({ x: base.x + 1.35, z: base.z - 1.7 }, { x: base.x - 1.35, z: base.z + 1.7 });
+    } else {
+      addSolid(batch, colliders, base.x + 2.1, baseY + 0.55, base.z + 3.35, 1.15, 1.1, 1.15, CRATE);
+      addSolid(batch, colliders, base.x - 2.1, baseY + 0.55, base.z - 3.35, 1.15, 1.1, 1.15, CRATE);
+      cover.push({ x: base.x + 2.1, z: base.z + 2.1 }, { x: base.x - 2.1, z: base.z - 2.1 });
+    }
+
+    const stationSpot: Record<string, { x: number; z: number }> = {
+      "blue-hq": { x: 5.55, z: 3.15 },
+      "red-hq": { x: 5.55, z: 3.15 },
+      plaza: { x: 4.85, z: 3.45 },
+      comms: { x: 4.25, z: 3.15 },
+      depot: { x: 3.15, z: 2.45 },
+      overpass: { x: 4.55, z: 1.85 },
+      outpost: { x: 4.15, z: 2.85 },
+    };
+    const spot = stationSpot[spec.baseId] ?? { x: 3.2, z: 2.6 };
+    const placed: Array<["resupply" | "medic", number, number]> = [
+      ["resupply", base.x - spot.x, base.z - spot.z],
+      ["medic", base.x + spot.x, base.z + spot.z],
+    ];
+    for (const [kind, x, z] of placed) {
+      const w = kind === "resupply" ? 0.96 : 0.82;
+      const d = kind === "resupply" ? 0.66 : 0.46;
+      const h = kind === "resupply" ? 0.7 : 1.12;
+      colliders.push({
+        minX: x - w / 2,
+        maxX: x + w / 2,
+        minZ: z - d / 2,
+        maxZ: z + d / 2,
+        minY: baseY,
+        maxY: baseY + h,
+      });
+      stations.push({ id: `${base.id}-${kind}`, kind, baseId: base.id, x, y: baseY, z });
+    }
+
+    waypoints.push({ x: base.x, z: base.z });
+    forts.push({
+      baseId: base.id,
+      x: base.x,
+      z: base.z,
+      halfX: spec.halfX,
+      halfZ: spec.halfZ,
+      baseY,
+      gates,
+      corners,
+    });
+  }
+
+  batch.finish(group);
+  return { forts, turrets, stations, waypoints };
+}

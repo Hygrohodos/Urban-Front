@@ -1,0 +1,379 @@
+import * as THREE from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import type { Faction } from "./types";
+
+export interface SoldierModel {
+  root: THREE.Group;
+  body: THREE.Mesh;
+  gun: THREE.Group;
+  flash: THREE.Mesh;
+}
+
+function mat(color: number, emissive = 0x000000): THREE.MeshLambertMaterial {
+  return new THREE.MeshLambertMaterial({ color, emissive, emissiveIntensity: emissive ? 0.4 : 0 });
+}
+
+function paint(geo: THREE.BufferGeometry, color: number): THREE.BufferGeometry {
+  const painted = geo.index ? geo.toNonIndexed() : geo;
+  const tone = new THREE.Color(color);
+  const colors = new Float32Array(painted.attributes.position.count * 3);
+  for (let i = 0; i < painted.attributes.position.count; i++) {
+    colors[i * 3] = tone.r;
+    colors[i * 3 + 1] = tone.g;
+    colors[i * 3 + 2] = tone.b;
+  }
+  painted.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  return painted;
+}
+
+function mergedMesh(parts: Array<{ geo: THREE.BufferGeometry; color: number; x?: number; y?: number; z?: number }>): THREE.Mesh {
+  const geos = parts.map((part) => {
+    const geo = paint(part.geo, part.color);
+    geo.translate(part.x ?? 0, part.y ?? 0, part.z ?? 0);
+    return geo;
+  });
+  const merged = mergeGeometries(geos, false);
+  if (!merged) throw new Error("Could not merge prop geometry");
+  return new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ vertexColors: true }));
+}
+
+export function makeSoldier(faction: Faction, commander = false): SoldierModel {
+  const root = new THREE.Group();
+  const cloth = faction === "blue" ? 0x2f6fdb : faction === "red" ? 0xc43c3c : 0x8a9096;
+  const dark = faction === "blue" ? 0x1b3f86 : 0x7a2424;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(commander ? 0.78 : 0.62, 0.78, 0.4), mat(cloth));
+  body.position.y = 1.15;
+  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.7, 0.34), mat(dark));
+  legs.position.y = 0.4;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.34), mat(0xd7b496));
+  head.position.y = 1.72;
+  const helm = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 0.2, 0.42),
+    mat(commander ? 0xd4b15a : faction === "blue" ? 0x16356e : 0x6e1c1c, commander ? 0x6a5420 : 0x000000),
+  );
+  helm.position.y = 1.92;
+  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.4, 0.16), mat(dark));
+  pack.position.set(0, 1.18, -0.26);
+  const armL = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.55, 0.16), mat(cloth));
+  const armR = armL.clone();
+  armL.position.set(-0.4, 1.12, 0.05);
+  armR.position.set(0.4, 1.12, 0.05);
+  root.add(body, legs, head, helm, pack, armL, armR);
+
+  if (commander) {
+    const padL = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.42), mat(0xd4b15a));
+    const padR = padL.clone();
+    padL.position.set(-0.46, 1.42, 0);
+    padR.position.set(0.46, 1.42, 0);
+    const cape = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.9, 0.08), mat(faction === "blue" ? 0x1d4ea8 : 0x8e1f1f));
+    cape.position.set(0, 1.15, -0.26);
+    root.add(padL, padR, cape);
+    root.scale.setScalar(1.12);
+  }
+
+  const gun = new THREE.Group();
+  const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 0.7), mat(0x1a1f24));
+  rifle.position.set(0, 0, 0.28);
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.18), mat(0x3a2a22));
+  stock.position.set(0, -0.02, -0.08);
+  gun.add(rifle, stock);
+  gun.position.set(0.28, 1.2, 0.2);
+  root.add(gun);
+
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.12, 6, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+  );
+  flash.position.set(0.28, 1.22, 0.85);
+  flash.visible = false;
+  root.add(flash);
+
+  return { root, body, gun, flash };
+}
+
+export function makeViewmodel(): THREE.Group {
+  const gun = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.06, 0.42), mat(0x1c2228));
+  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.28), mat(0x2c343c));
+  barrel.position.set(0, 0.012, -0.32);
+  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.06), mat(0x11161b));
+  mag.position.set(0, -0.07, 0.02);
+  const hand = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.1), mat(0xc9a48a));
+  hand.position.set(0.01, -0.07, 0.1);
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.038, 6, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+  );
+  flash.name = "muzzle-flash";
+  flash.position.set(0, 0.012, -0.48);
+  flash.visible = false;
+  gun.add(body, barrel, mag, hand, flash);
+  gun.position.set(0.2, -0.16, -0.48);
+  gun.rotation.y = 0.08;
+  return gun;
+}
+
+export interface TurretModel {
+  root: THREE.Group;
+  head: THREE.Group;
+  flash: THREE.Mesh;
+  light: THREE.Mesh;
+  smoke: THREE.Mesh;
+}
+
+export const TURRET_BARREL_Y = 1.28;
+
+export function makeTurret(): TurretModel {
+  const root = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, 0.28, 8), mat(0x3a4148));
+  base.position.y = 0.14;
+  const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 0.96, 8), mat(0x2a3136));
+  stem.position.y = 0.76;
+  root.add(base, stem);
+
+  const head = new THREE.Group();
+  head.position.y = 1.28;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.28, 0.62), mat(0x242b31));
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.62, 0.08), mat(0x4a545c));
+  shield.position.set(0, 0.08, 0.28);
+  const barrelL = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.78, 6), mat(0x1a1f24));
+  const barrelR = barrelL.clone();
+  barrelL.rotation.x = Math.PI / 2;
+  barrelR.rotation.x = Math.PI / 2;
+  barrelL.position.set(-0.1, 0.02, 0.62);
+  barrelR.position.set(0.1, 0.02, 0.62);
+  const ammo = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 0.28), mat(0x3a3328));
+  ammo.position.set(0.32, -0.02, -0.08);
+  head.add(body, shield, barrelL, barrelR, ammo);
+
+  const flash = new THREE.Mesh(
+    new THREE.SphereGeometry(0.11, 6, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
+  );
+  flash.position.set(0, 0.16, 1.05);
+  flash.visible = false;
+  head.add(flash);
+
+  const light = new THREE.Mesh(
+    new THREE.SphereGeometry(0.09, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xe2b15a }),
+  );
+  light.position.set(0, 0.28, -0.22);
+  head.add(light);
+
+  const smoke = new THREE.Mesh(
+    new THREE.SphereGeometry(0.28, 6, 6),
+    new THREE.MeshBasicMaterial({ color: 0x6a7076, transparent: true, opacity: 0.0 }),
+  );
+  smoke.position.set(0, 0.55, 0);
+  smoke.visible = false;
+  head.add(smoke);
+
+  root.add(head);
+  return { root, head, flash, light, smoke };
+}
+
+export function makeFlag(color: number): THREE.Group {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 4.2, 6), mat(0xd9dee4));
+  pole.position.y = 2.1;
+  const flag = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.7, 0.05), mat(color, color));
+  flag.position.set(0.7, 3.5, 0);
+  flag.name = "flag";
+  g.add(pole, flag);
+  return g;
+}
+
+function addCarWheels(group: THREE.Group, alongZ: boolean, length: number, width: number, color: number): void {
+  const inset = Math.min(1.15, length * 0.32);
+  const side = width * 0.42;
+  const spots: Array<[number, number]> = alongZ
+    ? [
+        [-side, -inset],
+        [side, -inset],
+        [-side, inset],
+        [side, inset],
+      ]
+    : [
+        [-inset, -side],
+        [inset, -side],
+        [-inset, side],
+        [inset, side],
+      ];
+  group.add(
+    mergedMesh(
+      spots.map(([wx, wz]) => ({
+        geo: new THREE.BoxGeometry(alongZ ? 0.28 : 0.62, 0.52, alongZ ? 0.62 : 0.28),
+        color,
+        x: wx,
+        y: 0.32,
+        z: wz,
+      })),
+    ),
+  );
+}
+
+export function makeStreetCar(kind: string, color: number, alongZ: boolean): { intact: THREE.Group; wreck: THREE.Group } {
+  const spec = kind === "van" ? { w: 2.12, len: 5.05, roof: 1.82, body: 0.92, hood: 1.12 } : { w: 2.02, len: 4.25, roof: 1.46, body: 0.72, hood: 1.02 };
+  const bw = alongZ ? spec.w : spec.len;
+  const bd = alongZ ? spec.len : spec.w;
+  const intact = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.96, spec.body, bd * 0.96), mat(color));
+  body.position.y = spec.body * 0.55 + 0.28;
+  const hoodLen = kind === "van" ? 1.15 : 1.35;
+  const hoodShift = spec.len / 2 - hoodLen / 2 - 0.08;
+  const hood = new THREE.Mesh(
+    new THREE.BoxGeometry(alongZ ? spec.w * 0.9 : hoodLen, spec.hood - 0.2, alongZ ? hoodLen : spec.w * 0.9),
+    mat(color),
+  );
+  hood.position.set(alongZ ? 0 : hoodShift, spec.hood / 2 + 0.08, alongZ ? hoodShift : 0);
+  const cabinShift = kind === "van" ? -0.35 : -0.15;
+  const cabinLen = kind === "van" ? 2.5 : 2.05;
+  const cabin = new THREE.Mesh(
+    new THREE.BoxGeometry(alongZ ? spec.w * 0.82 : cabinLen, spec.roof - spec.body, alongZ ? cabinLen : spec.w * 0.82),
+    mat(color),
+  );
+  cabin.position.set(alongZ ? 0 : cabinShift, (spec.body + spec.roof) / 2, alongZ ? cabinShift : 0);
+  const glass = new THREE.Mesh(
+    new THREE.BoxGeometry(alongZ ? spec.w * 0.68 : cabinLen * 0.72, 0.32, alongZ ? cabinLen * 0.72 : spec.w * 0.68),
+    mat(0x1a242e),
+  );
+  glass.position.copy(cabin.position);
+  glass.position.y += 0.12;
+  intact.add(body, hood, cabin, glass);
+  addCarWheels(intact, alongZ, spec.len, spec.w, 0x1a1d20);
+  if (kind === "taxi") {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.18, 0.28), mat(0xd8c27a, 0xd8c27a));
+    lamp.position.set(alongZ ? 0 : cabinShift, spec.roof + 0.12, alongZ ? cabinShift : 0);
+    intact.add(lamp);
+  }
+
+  const wreck = new THREE.Group();
+  const husk = new THREE.Mesh(new THREE.BoxGeometry(bw * 0.94, spec.body * 0.62, bd * 0.94), mat(0x1a1c1e));
+  husk.position.y = spec.body * 0.38 + 0.18;
+  const cabinChar = new THREE.Mesh(
+    new THREE.BoxGeometry(alongZ ? spec.w * 0.7 : cabinLen * 0.78, 0.34, alongZ ? cabinLen * 0.78 : spec.w * 0.7),
+    mat(0x2a211c),
+  );
+  cabinChar.position.set(alongZ ? 0 : cabinShift, spec.body * 0.72 + 0.16, alongZ ? cabinShift : 0);
+  const hoodChar = new THREE.Mesh(
+    new THREE.BoxGeometry(alongZ ? spec.w * 0.78 : hoodLen * 0.82, 0.16, alongZ ? hoodLen * 0.82 : spec.w * 0.78),
+    mat(0x241c18),
+  );
+  hoodChar.position.set(alongZ ? 0 : hoodShift, spec.hood * 0.42, alongZ ? hoodShift : 0);
+  wreck.add(husk, cabinChar, hoodChar);
+  addCarWheels(wreck, alongZ, spec.len, spec.w, 0x121416);
+  wreck.visible = false;
+  return { intact, wreck };
+}
+
+export function makePropaneTank(size: "small" | "large"): THREE.Group {
+  const g = new THREE.Group();
+  const radius = size === "large" ? 0.78 : 0.3;
+  const height = size === "large" ? 1.7 : 0.86;
+  g.add(
+    mergedMesh([
+      {
+        geo: new THREE.CylinderGeometry(radius, radius, height, 10),
+        color: size === "large" ? 0xe8e2d6 : 0xc43c3c,
+        y: height / 2,
+      },
+      {
+        geo: new THREE.CylinderGeometry(radius + 0.02, radius + 0.02, height * 0.22, 10),
+        color: size === "large" ? 0xc43c3c : 0xf2f0ea,
+        y: height * 0.55,
+      },
+      {
+        geo: new THREE.CylinderGeometry(radius * 0.28, radius * 0.34, 0.16, 8),
+        color: 0x8d969e,
+        y: height + 0.06,
+      },
+    ]),
+  );
+  return g;
+}
+
+export function makeGrenadeMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.SphereGeometry(0.19, 8, 6),
+    new THREE.MeshLambertMaterial({ color: 0x8fbf4a, emissive: 0x4d7220 }),
+  );
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.195, 0.045, 8), mat(0xf0d56a, 0x6a5420));
+  const lever = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.035), mat(0xe8eef2));
+  lever.position.set(0.07, 0.14, 0);
+  g.add(body, band, lever);
+  return g;
+}
+
+export function makeResupplyStation(): THREE.Group {
+  const g = new THREE.Group();
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.62, 0.62), mat(0x3f4a32));
+  crate.position.y = 0.31;
+  const lid = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.08, 0.66), mat(0x2c3424));
+  lid.position.y = 0.66;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.08, 0.08), mat(0xd8c27a, 0x6a5420));
+  stripe.position.set(0, 0.42, 0.32);
+  const rack = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.28, 0.18), mat(0x6b5a3e));
+  rack.position.set(0, 0.86, 0);
+  for (let i = -1; i <= 1; i++) {
+    const mag = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.26, 0.08), mat(0xc4b48a));
+    mag.position.set(i * 0.18, 1.08, 0);
+    g.add(mag);
+  }
+  const icon = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.16),
+    new THREE.MeshLambertMaterial({ color: 0xf0d56a, emissive: 0x8a6a18, emissiveIntensity: 0.7 }),
+  );
+  icon.position.y = 1.42;
+  icon.name = "glow";
+  g.add(crate, lid, stripe, rack, icon);
+  return g;
+}
+
+export function makeMedicStation(): THREE.Group {
+  const g = new THREE.Group();
+  const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.78, 1.05, 0.42), mat(0xf2f5f4));
+  cabinet.position.y = 0.54;
+  const panel = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.72, 0.04), mat(0xe4ece8));
+  panel.position.set(0, 0.58, 0.22);
+  const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.05), mat(0xd23b3b, 0x6a1010));
+  crossV.position.set(0, 0.62, 0.25);
+  const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.05), mat(0xd23b3b, 0x6a1010));
+  crossH.position.set(0, 0.62, 0.25);
+  const crossBackV = crossV.clone();
+  crossBackV.position.z = -0.25;
+  const crossBackH = crossH.clone();
+  crossBackH.position.z = -0.25;
+  const trim = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.08, 0.46), mat(0x3f9a72));
+  trim.position.y = 1.08;
+  const icon = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.14),
+    new THREE.MeshLambertMaterial({ color: 0x7dcea0, emissive: 0x1f6a48, emissiveIntensity: 0.65 }),
+  );
+  icon.position.y = 1.38;
+  icon.name = "glow";
+  g.add(cabinet, panel, crossV, crossH, crossBackV, crossBackH, trim, icon);
+  return g;
+}
+
+export function makePickupMesh(kind: string): THREE.Group {
+  const g = new THREE.Group();
+  const color =
+    kind === "shield" ? 0x5ec8ff : kind === "medkit" ? 0x5dcea0 : kind === "rocket" ? 0xe2b15a : kind === "grenade" ? 0x7dcea0 : 0xd0d7de;
+  const crate = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.45, 0.5), mat(0x3a3328));
+  crate.position.y = 0.28;
+  const glow = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.22),
+    new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.9 }),
+  );
+  glow.position.y = 0.85;
+  glow.name = "glow";
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.05, 0.12, 2.4, 6),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28 }),
+  );
+  beam.position.y = 1.4;
+  g.add(crate, glow, beam);
+  return g;
+}
