@@ -158,6 +158,9 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   pointer-events: auto; min-width: 42px; min-height: 36px; border-radius: 10px;
   border: 1px solid var(--line); background: rgba(0, 0, 0, 0.45); cursor: pointer;
 }
+.icon-btn.on { background: rgba(226, 177, 90, 0.85); color: #1a1408; border-color: transparent; font-weight: 800; }
+#btn-auto { font-size: 11px; letter-spacing: 0.04em; }
+.armory-note { margin: 0 0 10px; color: var(--amber); font-size: 13px; font-weight: 700; text-align: center; }
 .coin-pill.small { padding: 4px 8px; }
 
 .crosshair {

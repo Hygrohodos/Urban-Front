@@ -82,6 +82,7 @@
               <div id="upgrade-list" class="stack"></div>
             </div>
           </div>
+          <p id="armory-note" class="armory-note hidden">Loadout changes apply on next respawn.</p>
           <footer class="panel-foot">
             <button id="btn-armory-back" class="btn" type="button">Back</button>
             <button id="btn-armory-deploy" class="btn primary" type="button">Deploy with Loadout</button>
@@ -143,6 +144,7 @@
           <div class="top-right">
             <canvas id="minimap" width="148" height="148" aria-label="Minimap"></canvas>
             <div class="hud-tools">
+              <button id="btn-auto" class="icon-btn" type="button" aria-label="Toggle auto-fire">AUTO</button>
               <button id="btn-mute" class="icon-btn" type="button" aria-label="Mute">SND</button>
               <button id="btn-pause" class="icon-btn" type="button" aria-label="Pause">II</button>
             </div>
@@ -226,7 +228,10 @@
           <h2>Hold Position</h2>
           <div class="menu-actions">
             <button id="btn-resume" class="btn primary" type="button">Resume</button>
-            <button id="btn-quit" class="btn" type="button">Abort to Menu</button>
+            <button id="btn-pause-loadout" class="btn" type="button">Change Loadout</button>
+            <button id="btn-pause-auto" class="btn" type="button">Auto-Fire: OFF</button>
+            <button id="btn-pause-mute" class="btn" type="button">Mute: OFF</button>
+            <button id="btn-quit" class="btn" type="button">Quit to Menu</button>
           </div>
         </div>
       </section>
