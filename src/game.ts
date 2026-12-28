@@ -159,6 +159,22 @@ interface Actor {
   evadeUntil: number;
   evadeX: number;
   evadeZ: number;
+  protectUntil: number;
+  bubble: THREE.Mesh | null;
+}
+
+type SquadOrder = "follow" | "attack" | "hold";
+
+interface FeedEntry {
+  text: string;
+  killer: "blue" | "red" | "none";
+  victim: "blue" | "red";
+  born: number;
+}
+
+interface DamageArc {
+  angle: number;
+  born: number;
 }
 
 interface BaseState {
@@ -393,6 +409,19 @@ const HEAL_RATE = 18;
 const NADE_RADIUS = 0.19;
 const NADE_BOUNCE = 0.4;
 const NADE_WALL_DAMP = 0.9;
+const HEADSHOT_MULT = 1.75;
+const SPAWN_PROTECT = 2.5;
+const SQUAD_RANGE = 25;
+const SQUAD_MAX = 4;
+const UAV_SECONDS = 15;
+const STREAK_UAV = 3;
+const STREAK_DROP = 5;
+const FEED_SECONDS = 5;
+const FEED_MAX = 5;
+const ARC_SECONDS = 1.4;
+const ADS_RATE = 9;
+const ASSIST_CONE = 0.1;
+const SQUAD_LABEL: Record<SquadOrder, string> = { follow: "Follow Me", attack: "Attack", hold: "Hold Here" };
 
 function $(id: string): HTMLElement {
   const el = document.getElementById(id);
@@ -533,6 +562,24 @@ export class Game {
   private progress = new Map<number, { x: number; z: number; t: number }>();
   private stuckAnchor = new Map<number, { x: number; z: number; t: number }>();
   private gatePick = new Map<number, { key: string; t: number; gate: { x: number; z: number; ix: number; iz: number; ox: number; oz: number } }>();
+  private headshotFlag = false;
+  private ads = false;
+  private adsT = 0;
+  private headTimer = 0;
+  private shake = 0;
+  private stepClock = 0;
+  private arcs: DamageArc[] = [];
+  private feed: FeedEntry[] = [];
+  private feedKey = "";
+  private squadOrder: SquadOrder | null = null;
+  private squadIds = new Set<number>();
+  private squadPoint = { x: 0, z: 0 };
+  private streak = 0;
+  private uavReady = false;
+  private dropReady = false;
+  private uavUntil = 0;
+  private alertTimer = 0;
+  private baseWatch = new Map<string, { contested: boolean; attacked: boolean }>();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -920,6 +967,7 @@ export class Game {
   throwGrenade(): void {
     if (!this.player?.alive || this.grenadeCount <= 0 || this.mannedTurret || this.mannedMortar) return;
     this.grenadeCount -= 1;
+    this.player.protectUntil = 0;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
     const mesh = makeGrenadeMesh();
@@ -1050,6 +1098,21 @@ export class Game {
     this.grenadesLive = [];
     this.blasts = [];
     this.grenadeCount = 1;
+    this.ads = false;
+    this.adsT = 0;
+    this.headTimer = 0;
+    this.shake = 0;
+    this.arcs = [];
+    this.feed = [];
+    this.feedKey = "";
+    this.squadOrder = null;
+    this.squadIds.clear();
+    this.streak = 0;
+    this.uavReady = false;
+    this.dropReady = false;
+    this.uavUntil = 0;
+    this.alertTimer = 0;
+    this.baseWatch.clear();
     this.teamNadeReady = { blue: 0, red: 0 };
     this.nadeThrows = 0;
     this.nadeBotThrows = 0;
@@ -1396,7 +1459,20 @@ export class Game {
       evadeUntil: 0,
       evadeX: x,
       evadeZ: z,
+      protectUntil: 0,
+      bubble: null,
     };
+    if (kind !== "bot") {
+      const bubble = new THREE.Mesh(
+        new THREE.SphereGeometry(1.15, 14, 10),
+        new THREE.MeshBasicMaterial({ color: 0x8fd8ff, transparent: true, opacity: 0.22, depthWrite: false }),
+      );
+      bubble.position.y = 0.95;
+      bubble.scale.y = 1.12;
+      bubble.visible = false;
+      model.root.add(bubble);
+      actor.bubble = bubble;
+    }
     if (kind === "player") actor.speed = 7.4 * (1 + this.save.upgrades.speed * 0.04);
     this.place(actor);
     return actor;
@@ -1452,6 +1528,12 @@ export class Game {
         this.actionHeld = true;
       }
       if (e.code === "KeyG") this.throwGrenade();
+      if (!e.repeat) {
+        if (e.code === "KeyZ") this.squadCommand("follow");
+        if (e.code === "KeyX") this.squadCommand("attack");
+        if (e.code === "KeyH") this.squadCommand("hold");
+        if (e.code === "KeyQ") this.useStreak();
+      }
     });
     window.addEventListener("keyup", (e) => {
       this.keys.delete(e.code);
@@ -1468,14 +1550,17 @@ export class Game {
       this.audio.unlock();
       if (document.pointerLockElement !== canvas) canvas.requestPointerLock();
       if (e.button === 0) this.mouseDown = true;
+      if (e.button === 2) this.toggleAds();
     });
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("mouseup", () => {
       this.mouseDown = false;
     });
     window.addEventListener("mousemove", (e) => {
       if (document.pointerLockElement !== canvas || this.paused) return;
-      this.yaw -= e.movementX * 0.0022;
-      this.pitch -= e.movementY * 0.0022;
+      const k = 0.0022 * this.zoomScale();
+      this.yaw -= e.movementX * k;
+      this.pitch -= e.movementY * k;
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     });
 
@@ -1531,6 +1616,40 @@ export class Game {
     this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
     this.mortarOverlay.onFire = () => this.fireMortar();
     this.mortarOverlay.onExit = () => this.exitMortar();
+    const tap = (id: string, fn: () => void) => {
+      $(id).addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        this.audio.unlock();
+        fn();
+      });
+    };
+    tap("btn-ads", () => this.toggleAds());
+    tap("btn-streak", () => this.useStreak());
+    tap("squad-follow", () => this.squadCommand("follow"));
+    tap("squad-attack", () => this.squadCommand("attack"));
+    tap("squad-hold", () => this.squadCommand("hold"));
+  }
+
+  toggleAds(): void {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return;
+    this.ads = !this.ads;
+  }
+
+  /** Current look-direction sensitivity scale: tighter while zoomed. */
+  private zoomScale(): number {
+    return 1 - 0.55 * this.adsT;
+  }
+
+  /** Zoomed FOV for the active weapon. Sniper gets the tightest scope. */
+  private adsFov(): number {
+    const id = this.weapons[this.slot]?.id;
+    if (id === "sniper") return 24;
+    if (id === "shotgun" || id === "sidearm" || id === "rocket") return 56;
+    return 44;
+  }
+
+  private scoped(): boolean {
+    return this.adsT > 0.6 && this.weapons[this.slot]?.id === "sniper";
   }
 
   private onStick(e: PointerEvent, down: boolean): void {
@@ -1677,6 +1796,17 @@ export class Game {
     this.hitTimer = Math.max(0, this.hitTimer - dt);
     this.hurtTimer = Math.max(0, this.hurtTimer - dt);
     this.viewFlash = Math.max(0, this.viewFlash - dt);
+    this.headTimer = Math.max(0, this.headTimer - dt);
+    this.shake *= Math.exp(-5.5 * dt);
+    if (this.shake < 0.01) this.shake = 0;
+    if (this.mannedTurret || !this.player.alive) this.ads = false;
+    this.adsT += ((this.ads ? 1 : 0) - this.adsT) * Math.min(1, ADS_RATE * dt);
+    if (this.alertTimer > 0) {
+      this.alertTimer -= dt;
+      if (this.alertTimer <= 0) $("alert-banner").classList.add("hidden");
+    }
+    this.updateSquad();
+    this.updateProtection();
     if (this.spectator()) {
       for (const me of this.commanders()) {
         const foe = this.nearestFoe(me);
@@ -1736,8 +1866,16 @@ export class Game {
       return;
     }
     if (this.aim.active) {
-      this.yaw -= this.aim.x * 2.5 * dt;
-      this.pitch -= this.aim.y * 1.7 * dt;
+      const assist = this.touchMode ? this.aimAssist() : null;
+      const slow = (assist ? 1 - 0.55 * assist.weight : 1) * this.zoomScale();
+      this.yaw -= this.aim.x * 2.5 * dt * slow;
+      this.pitch -= this.aim.y * 1.7 * dt * slow;
+      if (assist) {
+        // Light magnetism: ease the crosshair toward the target, never snap.
+        const pull = Math.min(1, 2.4 * dt) * assist.weight * 0.6;
+        this.yaw += assist.yawErr * pull;
+        this.pitch += assist.pitchErr * pull;
+      }
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     }
     const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch;
@@ -1760,6 +1898,7 @@ export class Game {
     }
     const moveLen = Math.hypot(ix, iz);
     this.sprinting = sprint && moveLen > 0.15 && !this.ladder && !this.mantle;
+    this.footsteps(dt, moveLen > 0.15);
     if (this.mannedTurret) {
       this.holdTurretSeat();
       if (this.time - this.lastHurt > 3.2 && this.player.hp < this.player.maxHp) {
@@ -1823,19 +1962,22 @@ export class Game {
     if (state) state.mag -= 1;
     else actor.mag -= 1;
     actor.shotsFired += 1;
+    actor.protectUntil = 0; // firing ends spawn protection
     actor.model.flash.visible = true;
     actor.flash = 0.05;
     if (fromPlayer) this.viewFlash = 0.07;
-    this.audio.gun(def.id);
+    const hearing = fromPlayer ? 1 : Math.max(0, 1 - Math.hypot(actor.x - this.player.x, actor.z - this.player.z) / 70);
+    this.audio.gun(def.id, fromPlayer ? 1 : hearing * hearing);
 
     const origin = this.muzzle(actor, fromPlayer);
-    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
+    const tight = fromPlayer ? 1 - 0.55 * this.adsT : 1;
+    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
     if (def.projectile) {
       this.spawnRocket(origin, dir, actor.faction, fromPlayer, actor.id);
       return;
     }
     for (let i = 0; i < def.pellets; i++) {
-      const shot = i === 0 ? dir : this.aimDir(actor, fromPlayer, def.spread);
+      const shot = i === 0 ? dir : this.aimDir(actor, fromPlayer, def.spread * tight);
       const dmg = fromPlayer ? def.damage : def.damage * (actor.kind === "commander" ? 0.62 : 0.38);
       this.hitscan(actor, origin, shot, dmg, def.range, fromPlayer);
     }
@@ -1931,19 +2073,25 @@ export class Game {
       }
     }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
-    const visualOrigin = fromPlayer && this.firstPerson ? this.viewMuzzle() : origin;
+    const visualOrigin = fromPlayer && (this.firstPerson || this.adsT > 0.35) ? this.viewMuzzle() : origin;
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
     if (hitActor) {
-      const falloff = defFalloff(best, range);
+      const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
+      const falloff = defFalloff(best, range) * (headshot ? HEADSHOT_MULT : 1);
       this.pendingBlow = { weapon: actor.weapon, damage: damage * falloff };
+      this.headshotFlag = headshot;
       hitActor.lastHitBy = actor.id;
       hitActor.lastHitFaction = actor.faction;
       actor.damageDealt += damage * falloff;
       this.damage(hitActor, damage * falloff, fromPlayer);
       this.pendingBlow = null;
+      this.headshotFlag = false;
       if (fromPlayer) {
         this.hitTimer = 0.12;
-        this.audio.hit();
+        if (headshot) {
+          this.headTimer = 0.28;
+          this.audio.headshot();
+        } else this.audio.hit();
       }
     } else if (hitTurret) {
       this.damageTurret(hitTurret, damage * defFalloff(best, range), fromPlayer);
@@ -2037,6 +2185,11 @@ export class Game {
 
   private damage(target: Actor, amount: number, fromPlayer: boolean): void {
     if (!target.alive || amount <= 0) return;
+    if (target.protectUntil > this.time) {
+      // Spawn protection: nothing lethal gets through.
+      amount = Math.min(amount, Math.max(0, target.shield + target.hp - 1));
+      if (amount <= 0) return;
+    }
     let left = amount;
     if (target.shield > 0) {
       const used = Math.min(target.shield, left);
@@ -2062,11 +2215,279 @@ export class Game {
       this.hurtTimer = 0.2;
       this.lastHurt = this.time;
       this.audio.hurt();
+      this.addDamageArc(target.lastHitBy);
     }
     if (target.hp <= 0) this.kill(target, fromPlayer);
   }
 
+  private addDamageArc(attackerId: number): void {
+    const attacker = attackerId ? this.actorById(attackerId) : null;
+    if (!attacker || attacker.id === this.player.id || attacker.faction === this.player.faction) return;
+    const angle = Math.atan2(attacker.x - this.player.x, attacker.z - this.player.z) - this.yaw;
+    const near = this.arcs.find((a) => Math.abs(Math.atan2(Math.sin(a.angle - angle), Math.cos(a.angle - angle))) < 0.35);
+    if (near) {
+      near.angle = angle;
+      near.born = this.time;
+    } else {
+      this.arcs.push({ angle, born: this.time });
+      if (this.arcs.length > 8) this.arcs.shift();
+    }
+  }
+
+  private actorName(actor: Actor): string {
+    if (actor.kind === "player") return "You";
+    const side = actor.faction === "blue" ? "Blue" : "Red";
+    return actor.kind === "commander" ? `${side} Cmdr` : `${side} Bot`;
+  }
+
+  private feedWeapon(weapon: string): string {
+    if (weapon === "rocket") return "Rocket";
+    if (weapon === "car") return "Car";
+    if (weapon === "propane" || weapon === "propane-large") return "Propane";
+    return this.killWeaponLabel(weapon).split(" ").pop() ?? weapon;
+  }
+
+  private pushFeed(killer: Actor | null, victim: Actor, weapon: string, head: boolean): void {
+    const who = killer && killer.id !== victim.id ? this.actorName(killer) : killer ? "Self" : "Blast";
+    const text = `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
+    this.feed.push({ text, killer: killer ? killer.faction : "none", victim: victim.faction, born: this.time });
+    if (this.feed.length > FEED_MAX) this.feed.shift();
+  }
+
+  private alertBanner(text: string): void {
+    const el = $("alert-banner");
+    el.textContent = text;
+    el.classList.remove("hidden");
+    this.alertTimer = 2.8;
+  }
+
+  private addStreak(): void {
+    if (this.spectator()) return;
+    this.streak += 1;
+    if (this.streak === STREAK_UAV) {
+      this.uavReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_UAV} STREAK — UAV READY (Q)`);
+    } else if (this.streak === STREAK_DROP) {
+      this.dropReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_DROP} STREAK — SUPPLY DROP READY (Q)`);
+    }
+  }
+
+  private loseStreak(): void {
+    this.streak = 0;
+    this.uavReady = false;
+    this.dropReady = false;
+    this.uavUntil = 0;
+  }
+
+  useStreak(): void {
+    if (!this.player?.alive || this.spectator()) return;
+    if (this.uavReady) {
+      this.uavReady = false;
+      this.uavUntil = this.time + UAV_SECONDS;
+      this.audio.uavPing();
+      this.alertBanner(`UAV SWEEP — ENEMIES REVEALED ${UAV_SECONDS}s`);
+    } else if (this.dropReady) {
+      this.dropReady = false;
+      const p = this.player;
+      p.maxShield = Math.max(p.maxShield, 60);
+      p.shield = p.maxShield;
+      p.hp = p.maxHp;
+      for (const w of this.weapons) {
+        w.mag = WEAPONS[w.id].mag;
+        w.reserve = WEAPONS[w.id].maxReserve;
+      }
+      this.grenadeCount = NADE_CAP;
+      this.audio.pickup("shield");
+      this.alertBanner("SUPPLY DROP — SHIELD + AMMO BOOST");
+    }
+  }
+
+  /** Issue (or release, when repeated) a squad order to friendly bots near the player. */
+  squadCommand(order: SquadOrder): void {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return;
+    if (this.squadOrder === order && this.squadIds.size) {
+      this.releaseSquad("Squad released");
+      return;
+    }
+    const mine = this.bots.filter((b) => b.alive && this.squadIds.has(b.id));
+    const near = this.bots
+      .filter((b) => b.alive && b.faction === this.player.faction && !this.squadIds.has(b.id))
+      .map((b) => ({ b, d: Math.hypot(b.x - this.player.x, b.z - this.player.z) }))
+      .filter((e) => e.d <= SQUAD_RANGE)
+      .sort((a, b) => a.d - b.d)
+      .map((e) => e.b);
+    const squad = [...mine, ...near].slice(0, SQUAD_MAX);
+    if (!squad.length) {
+      this.announce("No friendly bots within 25m.");
+      return;
+    }
+    this.squadIds = new Set(squad.map((b) => b.id));
+    this.squadOrder = order;
+    if (order === "hold") this.squadPoint = { x: this.player.x, z: this.player.z };
+    else if (order === "attack") this.squadPoint = this.attackPoint();
+    for (const bot of squad) {
+      if (bot.turretId) this.vacateTurret(bot);
+      bot.holding = false;
+      bot.holdBase = null;
+      this.clearCombat(bot);
+      this.nav.delete(bot.id);
+    }
+    this.audio.ui();
+    this.announce(`Squad: ${SQUAD_LABEL[order]} (${squad.length} bot${squad.length > 1 ? "s" : ""})`);
+  }
+
+  private releaseSquad(message = ""): void {
+    if (!this.squadIds.size && !this.squadOrder) return;
+    this.squadIds.clear();
+    this.squadOrder = null;
+    if (message) this.announce(message);
+  }
+
+  /** Attack target: enemy near the crosshair, else the nearest base the enemy still holds. */
+  private attackPoint(): { x: number; z: number } {
+    const p = this.player;
+    let best: Actor | null = null;
+    let bestD = 70;
+    for (const o of this.living()) {
+      if (o.faction === p.faction) continue;
+      const dx = o.x - p.x;
+      const dz = o.z - p.z;
+      const err = Math.atan2(Math.sin(Math.atan2(dx, dz) - this.yaw), Math.cos(Math.atan2(dx, dz) - this.yaw));
+      const d = Math.hypot(dx, dz);
+      if (Math.abs(err) < 0.45 && d < bestD) {
+        best = o;
+        bestD = d;
+      }
+    }
+    if (best) return { x: best.x, z: best.z };
+    return this.nearestEnemyBase(p.x, p.z, p.faction) ?? { x: p.x + Math.sin(this.yaw) * 20, z: p.z + Math.cos(this.yaw) * 20 };
+  }
+
+  private nearestEnemyBase(x: number, z: number, faction: "blue" | "red"): { x: number; z: number } | null {
+    let best: BaseState | null = null;
+    let bestD = Infinity;
+    for (const base of this.bases) {
+      if (base.owner === faction) continue;
+      const d = Math.hypot(base.def.x - x, base.def.z - z);
+      if (d < bestD) {
+        best = base;
+        bestD = d;
+      }
+    }
+    return best ? { x: best.def.x, z: best.def.z } : null;
+  }
+
+  private squadGoal(bot: Actor, order: SquadOrder, enemy: Actor | null, enemyDist: number): { x: number; z: number } {
+    const a = bot.id * 2.399;
+    const p = this.player;
+    if (order === "hold") {
+      return { x: this.squadPoint.x + Math.cos(a) * 2.2, z: this.squadPoint.z + Math.sin(a) * 2.2 };
+    }
+    if (order === "follow") {
+      if (Math.hypot(p.x - bot.x, p.z - bot.z) < 4.5) return { x: bot.x, z: bot.z };
+      return { x: p.x + Math.cos(a) * 2.4, z: p.z + Math.sin(a) * 2.4 };
+    }
+    if (enemy && enemyDist < 20 && !this.pathBlocked(bot.x, bot.z, enemy.x, enemy.z, bot.y + 0.95)) {
+      return { x: enemy.x + bot.strafe * 2.2, z: enemy.z };
+    }
+    if (Math.hypot(this.squadPoint.x - bot.x, this.squadPoint.z - bot.z) < 5) {
+      const next = this.nearestEnemyBase(bot.x, bot.z, bot.faction);
+      if (next) this.squadPoint = next;
+    }
+    return { x: this.squadPoint.x + Math.cos(a) * 1.5, z: this.squadPoint.z + Math.sin(a) * 1.5 };
+  }
+
+  private updateSquad(): void {
+    if (!this.squadIds.size) return;
+    for (const id of [...this.squadIds]) {
+      const bot = this.bots.find((b) => b.id === id);
+      if (!bot || !bot.alive) this.squadIds.delete(id);
+    }
+    if (!this.squadIds.size) this.squadOrder = null;
+  }
+
+  /** Touch aim assist: how strongly to slow and pull toward an enemy near the crosshair. */
+  private aimAssist(): { weight: number; yawErr: number; pitchErr: number } | null {
+    const p = this.player;
+    const eyeY = p.y + (this.crouch ? 1.15 : 1.62);
+    let best: { weight: number; yawErr: number; pitchErr: number; foe: Actor } | null = null;
+    for (const o of this.living()) {
+      if (o.faction === p.faction) continue;
+      const dx = o.x - p.x;
+      const dz = o.z - p.z;
+      const h = Math.hypot(dx, dz);
+      if (h < 1.5 || h > 55) continue;
+      const rawYaw = Math.atan2(dx, dz) - this.yaw;
+      const yawErr = Math.atan2(Math.sin(rawYaw), Math.cos(rawYaw));
+      const pitchErr = Math.atan2(o.y + (o.crouch ? 0.8 : 1.2) - eyeY, h) - this.pitch;
+      const cone = ASSIST_CONE + 0.9 / h;
+      const err = Math.hypot(yawErr, pitchErr);
+      if (err > cone) continue;
+      const t = 1 - err / cone;
+      const weight = t * t * (3 - 2 * t);
+      if (!best || weight > best.weight) best = { weight, yawErr, pitchErr, foe: o };
+    }
+    if (!best || !this.hasLos(p, best.foe)) return null;
+    return best;
+  }
+
+  private footsteps(dt: number, moving: boolean): void {
+    if (!moving || !this.grounded || this.ladder || this.mantle || this.mannedTurret) {
+      this.stepClock = 0;
+      return;
+    }
+    this.stepClock += dt;
+    const gap = this.sprinting ? 0.27 : this.crouch ? 0.6 : 0.42;
+    if (this.stepClock >= gap) {
+      this.stepClock = 0;
+      this.audio.footstep(this.sprinting, this.crouch);
+    }
+  }
+
+  private protect(actor: Actor): void {
+    actor.protectUntil = this.time + SPAWN_PROTECT;
+  }
+
+  private updateProtection(): void {
+    for (const a of [this.player, this.commander, ...this.extraCommanders]) {
+      if (!a?.bubble) continue;
+      const on = a.alive && a.protectUntil > this.time && !(a === this.player && this.firstPerson);
+      a.bubble.visible = on;
+      if (on) {
+        const left = a.protectUntil - this.time;
+        const mat = a.bubble.material as THREE.MeshBasicMaterial;
+        mat.opacity = (0.16 + 0.1 * Math.sin(this.time * 14)) * Math.min(1, left * 2);
+      }
+    }
+  }
+
+  private shakeFrom(x: number, y: number, z: number, radius: number): void {
+    const d = Math.hypot(this.player.x - x, this.player.y + 1.2 - y, this.player.z - z);
+    const amp = Math.max(0, 1 - d / 42) * Math.min(1.3, 0.45 + radius * 0.14);
+    this.shake = Math.min(1.4, Math.max(this.shake, amp));
+  }
+
+  /** Hook for incoming indirect fire (e.g. mortars): whistle fades in with proximity, lasting `eta` seconds. */
+  incomingShell(x: number, z: number, eta: number): void {
+    if (!this.player) return;
+    const d = Math.hypot(this.player.x - x, this.player.z - z);
+    this.audio.mortarWhistle(eta, Math.max(0.25, 1 - d / 90));
+  }
+
   private kill(target: Actor, fromPlayer: boolean): void {
+    const feedKiller = target.lastHitBy ? this.actorById(target.lastHitBy) : null;
+    this.pushFeed(feedKiller, target, this.pendingBlow?.weapon ?? feedKiller?.weapon ?? "impact", this.headshotFlag);
+    if (target.kind === "player") {
+      this.releaseSquad();
+      this.loseStreak();
+      this.ads = false;
+    } else if (fromPlayer || target.lastHitByPlayer) {
+      this.audio.killConfirm();
+      if (target.kind === "commander" && !this.spectator()) this.addStreak();
+    }
     target.alive = false;
     target.hp = 0;
     target.model.root.visible = false;
@@ -2184,6 +2605,7 @@ export class Game {
       this.slot = 0;
     }
     this.place(this.player);
+    this.protect(this.player);
     this.log("respawn", `${ai ? "Blue commander" : "You"} redeployed at ${base.def.name}${base.contested ? " (contested)" : ""}.`);
     if (!ai) this.announce(`Redeployed at ${base.def.name}.`);
   }
@@ -2209,6 +2631,7 @@ export class Game {
     this.commander.nadeReadyAt = 0;
     this.commander.evadeUntil = 0;
     this.place(this.commander);
+    this.protect(this.commander);
     if (this.aiDuel || this.aiMatch) this.duel.red.respawns += 1;
     this.log("respawn", `Red commander redeployed at ${base.def.name}${base.contested ? " (contested)" : ""}.`);
   }
@@ -3085,7 +3508,8 @@ export class Game {
     bot.aimX = null;
     bot.aimY = null;
     bot.aimZ = null;
-    const objective = this.botObjective(bot);
+    const squad = this.squadOrder && this.squadIds.has(bot.id) ? this.squadOrder : null;
+    const objective = squad ? null : this.botObjective(bot);
     const arrived = Boolean(objective && this.insideBaseZone(bot.x, bot.z, objective));
     if (objective && arrived && objective.owner !== bot.faction) {
       if (!bot.holding || bot.holdBase !== objective.def.id) {
@@ -3104,11 +3528,11 @@ export class Game {
 
     bot.nadeThink -= dt;
     if (this.driveNadeEvade(bot, dt, false)) return;
-    if (bot.turretId && this.updateBotTurretDuty(bot, dt)) return;
-    if (this.defendThreatenedBase(bot)) this.clearCombat(bot);
-    const defendBase = this.botTurretBase(bot);
+    if (!squad && bot.turretId && this.updateBotTurretDuty(bot, dt)) return;
+    if (!squad && this.defendThreatenedBase(bot)) this.clearCombat(bot);
+    const defendBase = squad ? null : this.botTurretBase(bot);
     if (defendBase && this.updateBotTurretDuty(bot, dt)) return;
-    const spotted = this.defendThreatenedBase(bot) || (this.time < bot.resumeUntil && this.time - bot.lastHurtAt > 1.4) ? null : this.scanThreat(bot);
+    const spotted = (!squad && this.defendThreatenedBase(bot)) || (this.time < bot.resumeUntil && this.time - bot.lastHurtAt > 1.4) ? null : this.scanThreat(bot);
     if (spotted && this.fightFromCover(bot, spotted, dt, false)) {
       this.tryAiGrenade(bot);
       return;
@@ -3117,7 +3541,7 @@ export class Game {
       bot.yaw = Math.atan2(spotted.x - bot.x, spotted.z - bot.z);
       if (Math.hypot(spotted.x - bot.x, spotted.z - bot.z) < WEAPONS[bot.weapon].range) this.tryFire(bot, bot.weapon, false);
     }
-    if (this.updateBotTurretDuty(bot, dt)) return;
+    if (!squad && this.updateBotTurretDuty(bot, dt)) return;
 
     const enemy = this.bestTarget(bot);
     const enemyDist = enemy ? Math.hypot(enemy.x - bot.x, enemy.z - bot.z) : Infinity;
@@ -3127,7 +3551,11 @@ export class Game {
       bot.strafe *= -1;
       let gx = bot.x;
       let gz = bot.z;
-      if (bot.holding && objective) {
+      if (squad) {
+        const g = this.squadGoal(bot, squad, enemy, enemyDist);
+        gx = g.x;
+        gz = g.z;
+      } else if (bot.holding && objective) {
         const foeNear = enemy && enemyDist < 18 && this.insideBaseZone(enemy.x, enemy.z, objective, 3.5);
         if (foeNear && enemy) {
           gx = enemy.x + bot.strafe * 1.6;
@@ -3154,7 +3582,7 @@ export class Game {
         gx = objective.def.x;
         gz = objective.def.z;
       }
-      if (bot.nades <= 0 && !bot.holding && enemyDist > 22) {
+      if (!squad && bot.nades <= 0 && !bot.holding && enemyDist > 22) {
         const crate = this.nearestNadeCrate(bot, 16);
         if (crate) {
           gx = crate.def.x;
@@ -4092,6 +4520,7 @@ export class Game {
         this.log("contest", `${base.def.name} contested by both commanders.`);
       }
       if (!base.contested) this.contestLogged.delete(base.def.id);
+      this.watchBase(base);
       if (base.locked || base.contested || (!playerIn && !enemyIn)) {
         if (!playerIn && !enemyIn) base.progress = Math.max(0, base.progress - dt * 0.15);
         if (!playerIn && !enemyIn) base.capturing = null;
@@ -4120,7 +4549,16 @@ export class Game {
         base.owner = faction;
         base.progress = 0;
         base.capturing = null;
-        this.audio.capture();
+        if (!this.spectator() && faction === "red" && previous === "blue") {
+          this.audio.baseLost();
+          this.alertBanner(`BASE LOST — ${base.def.name}`);
+        } else {
+          this.audio.capture();
+          if (faction === "blue" && !this.spectator()) {
+            this.alertBanner(`BASE CAPTURED — ${base.def.name}`);
+            this.addStreak();
+          }
+        }
         this.announce(`${faction === "blue" ? "Blue" : "Red"} captured ${base.def.name}`);
         for (const unit of this.commanders()) {
           if (unit.alive && unit.faction === faction && Math.hypot(unit.x - base.def.x, unit.z - base.def.z) <= base.def.radius) unit.captures += 1;
@@ -4148,6 +4586,26 @@ export class Game {
       this.paintBase(base);
       this.tickSpawn(base, dt);
     }
+  }
+
+  /** Alert when a friendly base becomes contested or comes under attack. */
+  private watchBase(base: BaseState): void {
+    const prev = this.baseWatch.get(base.def.id) ?? { contested: false, attacked: false };
+    const mine = base.owner === "blue";
+    const contested = mine && base.contested;
+    const attacked = mine && !base.contested && base.capturing === "red";
+    if (!this.spectator()) {
+      if (contested && !prev.contested) {
+        this.audio.alarm();
+        this.alertBanner(`CONTESTED — ${base.def.name}`);
+      } else if (attacked && !prev.attacked) {
+        this.audio.alarm();
+        this.alertBanner(`UNDER ATTACK — ${base.def.name}`);
+      }
+    }
+    prev.contested = contested;
+    prev.attacked = attacked;
+    this.baseWatch.set(base.def.id, prev);
   }
 
   private tickSpawn(base: BaseState, dt: number): void {
@@ -4675,6 +5133,7 @@ export class Game {
     const turret = this.mannedTurret;
     if (!turret || turret.disabled > 0 || turret.cooldown > 0) return;
     turret.cooldown = 0.09;
+    this.player.protectUntil = 0;
     const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
     dir.x += (Math.random() - 0.5) * 0.02;
     dir.y += (Math.random() - 0.5) * 0.02;
@@ -4785,7 +5244,9 @@ export class Game {
     weapon: string,
     ownerId: number,
   ): void {
-    this.audio.explosion();
+    const earshot = Math.max(0, 1 - Math.hypot(this.player.x - x, this.player.z - z) / 110);
+    this.audio.explosion(0.25 + 0.75 * earshot, radius / 4.5);
+    this.shakeFrom(x, y, z, radius);
     const fire = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(1.05, radius * 0.38), 10, 8),
       new THREE.MeshBasicMaterial({ color: 0xffb15a, transparent: true, opacity: 0.88 }),
@@ -5873,7 +6334,10 @@ export class Game {
     if (replaying) this.applyReplayVisuals();
     const eye = this.player.y + (this.crouch ? 1.15 : 1.62);
     const look = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
-    const targetFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
+    const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
+    const fpView = this.firstPerson || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
@@ -5894,7 +6358,7 @@ export class Game {
       if (this.debugFocus) this.camera.position.set(this.debugFocus.cx, this.debugFocus.cy, this.debugFocus.cz);
       else this.camera.position.set(fx + 11, 13.5, fz - 15);
       this.camera.lookAt(fx, this.debugFocus ? 1.05 : 1.5, fz);
-    } else if (this.firstPerson) {
+    } else if (fpView) {
       const eyeY = this.mannedTurret ? this.player.y + TURRET_BARREL_Y + 0.18 : eye;
       this.camera.position.set(this.player.x, eyeY, this.player.z);
       this.camera.lookAt(this.camera.position.clone().add(look));
@@ -5934,10 +6398,17 @@ export class Game {
       aim.y += 0.15;
       this.camera.lookAt(aim);
     }
-    this.viewmodel.visible = this.firstPerson && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
+    if (this.shake > 0 && !replaying && !this.overhead && !this.spectator()) {
+      const s = this.shake;
+      this.camera.position.x += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.position.y += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.position.z += (Math.random() - 0.5) * 0.22 * s;
+      this.camera.rotateZ((Math.random() - 0.5) * 0.05 * s);
+    }
+    this.viewmodel.visible = fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && this.viewFlash > 0;
-    if (!replaying) this.player.model.root.visible = this.player.alive && !this.firstPerson;
+    if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
     if (replaying) this.restoreReplayVisuals();
@@ -5973,8 +6444,10 @@ export class Game {
     action.textContent = this.healing ? "HEALING" : this.actionLabel || "ACTION";
     $("health-fill").parentElement?.classList.toggle("healing", this.healing);
     $("desktop-hint").classList.toggle("hidden", showAction || this.touchMode);
-    $("hitmarker").classList.toggle("hidden", this.hitTimer <= 0);
+    $("hitmarker").classList.toggle("hidden", this.hitTimer <= 0 && this.headTimer <= 0);
+    $("hitmarker").classList.toggle("head", this.headTimer > 0);
     $("damage-vignette").classList.toggle("on", this.hurtTimer > 0);
+    this.syncTactical();
     $("respawn").classList.toggle("hidden", this.player.alive || this.spectator());
     const killCamOn = Boolean(this.killCam) && !this.player.alive && !this.spectator();
     $("killcam").classList.toggle("hidden", !killCamOn);
@@ -6031,6 +6504,71 @@ export class Game {
     }
   }
 
+  private syncTactical(): void {
+    const live = this.player.alive && !this.spectator();
+    // ADS button, crosshair tightening and sniper scope
+    $("btn-ads").classList.toggle("on", this.ads);
+    $("crosshair").classList.toggle("ads", this.adsT > 0.5);
+    $("scope").classList.toggle("hidden", !(live && this.scoped()));
+    // Spawn protection shimmer
+    const protectedNow = live && this.player.protectUntil > this.time;
+    $("protect-shimmer").classList.toggle("on", protectedNow);
+    // Directional damage arcs
+    this.arcs = this.arcs.filter((a) => this.time - a.born < ARC_SECONDS);
+    const arcHost = $("damage-arcs");
+    while (arcHost.children.length < this.arcs.length) {
+      const el = document.createElement("i");
+      el.className = "dmg-arc";
+      arcHost.appendChild(el);
+    }
+    for (let i = 0; i < arcHost.children.length; i++) {
+      const el = arcHost.children[i] as HTMLElement;
+      const arc = this.arcs[i];
+      if (!arc || !live) {
+        el.style.opacity = "0";
+        continue;
+      }
+      // Angles are measured from straight ahead; the arc ring is rotated clockwise on screen.
+      const deg = (-arc.angle * 180) / Math.PI;
+      el.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      el.style.opacity = String(Math.max(0, 1 - (this.time - arc.born) / ARC_SECONDS).toFixed(2));
+    }
+    // Kill feed
+    this.feed = this.feed.filter((f) => this.time - f.born < FEED_SECONDS);
+    const feedKey = this.feed.map((f) => `${f.born}:${f.text}:${(this.time - f.born > FEED_SECONDS - 1) ? 1 : 0}`).join("|");
+    if (feedKey !== this.feedKey) {
+      this.feedKey = feedKey;
+      $("killfeed").innerHTML = this.feed
+        .map((f) => {
+          const fade = this.time - f.born > FEED_SECONDS - 1 ? " fade" : "";
+          return `<div class="feed-row ${f.killer}${fade}">${f.text}</div>`;
+        })
+        .join("");
+    }
+    // Squad pills
+    for (const order of ["follow", "attack", "hold"] as SquadOrder[]) {
+      $(`squad-${order}`).classList.toggle("on", this.squadOrder === order && this.squadIds.size > 0);
+    }
+    $("squad-strip").classList.toggle("hidden", !live || !this.touchMode);
+    // Streak button
+    const streakBtn = $("btn-streak");
+    const reward = this.uavReady ? "UAV" : this.dropReady ? "DROP" : "";
+    const uavLeft = Math.max(0, this.uavUntil - this.time);
+    streakBtn.classList.toggle("hidden", !live || (!reward && uavLeft <= 0));
+    streakBtn.textContent = reward ? `${reward} [Q]` : `UAV ${Math.ceil(uavLeft)}s`;
+    streakBtn.classList.toggle("ready", Boolean(reward));
+    $("streak-count").textContent = live && this.streak > 0 ? `STREAK ${this.streak}` : "";
+  }
+
+  private enemyRevealed(unit: Actor): boolean {
+    if (this.time < this.uavUntil) return true;
+    for (const friend of this.living()) {
+      if (friend.faction === unit.faction) continue;
+      if (Math.hypot(friend.x - unit.x, friend.z - unit.z) < 30) return true;
+    }
+    return false;
+  }
+
   private drawMinimap(): void {
     const canvas = $("minimap") as HTMLCanvasElement;
     const ctx = canvas.getContext("2d");
@@ -6055,17 +6593,50 @@ export class Game {
         ctx.fillRect(tx(base.def.x) - 2, tz(base.def.z) - 2, 4, 4);
       }
     }
+    const fogged = !this.spectator();
+    const uav = this.time < this.uavUntil;
+    if (uav) {
+      // Radar sweep line
+      const a = (this.time * 2.2) % (Math.PI * 2);
+      ctx.strokeStyle = "rgba(120,255,170,0.35)";
+      ctx.beginPath();
+      ctx.moveTo(w / 2, h / 2);
+      ctx.lineTo(w / 2 + Math.cos(a) * w * 0.7, h / 2 + Math.sin(a) * h * 0.7);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(120,255,170,0.5)";
+      ctx.strokeRect(6, 6, w - 12, h - 12);
+    }
     for (const bot of this.bots) {
       if (!bot.alive) continue;
+      const enemy = bot.faction !== this.player.faction;
+      if (fogged && enemy && !this.enemyRevealed(bot)) continue;
       ctx.fillStyle = bot.faction === "blue" ? "#8cbcff" : "#ff9a9a";
       ctx.fillRect(tx(bot.x) - 1.5, tz(bot.z) - 1.5, 3, 3);
+      if (this.squadIds.has(bot.id)) {
+        ctx.strokeStyle = "#ffffff";
+        ctx.strokeRect(tx(bot.x) - 3, tz(bot.z) - 3, 6, 6);
+      }
+      if (uav && enemy) {
+        ctx.strokeStyle = "rgba(255,90,90,0.8)";
+        ctx.beginPath();
+        ctx.arc(tx(bot.x), tz(bot.z), 4 + 2 * Math.sin(this.time * 6), 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     for (const unit of this.commanders()) {
       if (!unit.alive || unit === this.player) continue;
+      const enemy = unit.faction !== this.player.faction;
+      if (fogged && enemy && !this.enemyRevealed(unit)) continue;
       ctx.fillStyle = unit.faction === "blue" ? "#9ec5ff" : "#ffd36a";
       ctx.beginPath();
       ctx.arc(tx(unit.x), tz(unit.z), 4, 0, Math.PI * 2);
       ctx.fill();
+      if (uav && enemy) {
+        ctx.strokeStyle = "rgba(255,90,90,0.9)";
+        ctx.beginPath();
+        ctx.arc(tx(unit.x), tz(unit.z), 7 + 2 * Math.sin(this.time * 6), 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     if (this.player.alive) {
       ctx.save();

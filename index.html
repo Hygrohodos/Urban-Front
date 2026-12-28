@@ -83,6 +83,10 @@
             <li>You, bots, and commanders start with 1 grenade and can carry 3. Assault rifles start with 150 reserve rounds and hold 300. Shotguns start with 50 and hold 100. The service pistol starts with 30 and holds 100.</li>
             <li>Bots and commanders start with one grenade. They lob grenades at enemies behind cover, manned corner turrets, or clustered targets, and they step away from incoming grenades. Grenades bounce off walls and buildings instead of passing through them.</li>
             <li>Bots, commanders, and manned turrets fire only when they can see an enemy's torso or head. A wall or building in the way makes them hold or move around the corner until the shot is clear.</li>
+            <li>Aim: headshots deal 1.75× damage and ping gold. On touch, the aim stick slows and gently pulls toward an enemy near your crosshair. Red arcs around the crosshair point toward incoming fire. Toggle ADS with Right-Click or the ADS button for a zoomed view and tighter spread; the Sniper gets a full scope.</li>
+            <li>Squad: orders go to up to 4 friendly bots within 25m. Follow Me (Z) keeps them at your side, Attack (X) pushes them at the enemy near your crosshair or the nearest enemy base, and Hold Here (H) makes them defend your current spot. Press the same order again to release them. They also return to normal AI if you die.</li>
+            <li>Streaks: 3 commander kills or base captures in a row without dying unlocks a UAV Radar Sweep (Q) that shows every enemy on the minimap for 15 seconds. Enemies are otherwise visible on the minimap only near your side. 5 unlocks a Supply Drop (Q): full shield, health, ammo and grenades.</li>
+            <li>Commanders get 2.5 seconds of spawn protection that ends early if they fire. The kill feed sits on the left, and banners warn when a friendly base is contested, under attack, captured or lost.</li>
             <li>Earn coins for captures, eliminations, and victories. Spend them in the Armory.</li>
             <li>Jump with Space or JMP. A jump reaches half a story. Face a ledge up to three-quarter story and press E, Space, or the Action button to mantle.</li>
             <li>Buildings one story and taller have ladders. Walk in, push forward to climb, pull back to descend, and jump to drop off.</li>
@@ -142,6 +146,22 @@
         </div>
         <div id="floaters" class="floaters"></div>
         <div id="damage-vignette" class="damage-vignette"></div>
+        <div id="protect-shimmer" class="protect-shimmer"></div>
+        <div id="scope" class="scope hidden" aria-hidden="true"></div>
+        <div id="damage-arcs" class="damage-arcs" aria-hidden="true"></div>
+        <div id="alert-banner" class="alert-banner hidden" aria-live="assertive"></div>
+        <div class="tactical-left">
+          <div id="squad-strip" class="squad-strip" aria-label="Squad orders">
+            <button id="squad-follow" class="pill" type="button">FOLLOW<em>Z</em></button>
+            <button id="squad-attack" class="pill" type="button">ATTACK<em>X</em></button>
+            <button id="squad-hold" class="pill" type="button">HOLD<em>H</em></button>
+          </div>
+          <div class="streak-row">
+            <button id="btn-streak" class="pill streak hidden" type="button">UAV [Q]</button>
+            <span id="streak-count" class="streak-count"></span>
+          </div>
+          <div id="killfeed" class="killfeed" aria-live="off"></div>
+        </div>
 
         <div id="touch" class="touch hidden">
           <button id="btn-grenade" class="touch-btn grenade" type="button">NADE 1</button>
@@ -155,6 +175,7 @@
             </div>
           </div>
           <button id="btn-fire" class="touch-btn fire" type="button">FIRE</button>
+          <button id="btn-ads" class="touch-btn ads" type="button">ADS</button>
           <button id="btn-jump" class="touch-btn jump" type="button">JMP</button>
           <button id="btn-view" class="touch-btn view-toggle" type="button">3RD</button>
         </div>
@@ -172,7 +193,7 @@
         </div>
 
         <div id="duel-banner" class="duel-banner hidden">AI DUEL · BLUE COMMANDER VS RED COMMANDER · NO BOTS</div>
-        <div id="desktop-hint" class="desktop-hint">WASD move · Mouse look · Click fire · R reload · G grenade · Shift sprint · Space jump · E action · C crouch · V camera</div>
+        <div id="desktop-hint" class="desktop-hint">WASD move · Mouse look · Click fire · R reload · G grenade · Shift sprint · Space jump · E action · C crouch · V camera · Right-click ADS · Z/X/H squad · Q streak</div>
       </div>
 
       <section id="pause" class="screen hidden">
