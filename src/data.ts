@@ -1,4 +1,4 @@
-import type { UpgradeDef, WeaponDef, WeaponId } from "./types";
+import type { Difficulty, DifficultyParams, UpgradeDef, WeaponDef, WeaponId } from "./types";
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   rifle: {
@@ -165,6 +165,28 @@ export const UPGRADES: UpgradeDef[] = [
   { id: "spawn", name: "Bot Support", blurb: "Faster Blue soldiers", max: 5, costs: [50, 100, 170, 260, 380] },
   { id: "coins", name: "Coin Multiplier", blurb: "+10% coins earned", max: 5, costs: [60, 120, 200, 300, 420] },
 ];
+
+export const DIFFICULTY_KEY = "urban-front-difficulty";
+
+export const DIFFICULTY: Record<Difficulty, DifficultyParams> = {
+  easy: { reaction: 0.75, spread: 1.9, fireDelay: 1.35, coverChance: 0.4, nadeInterval: 2.2, nadeChance: 0.35, capture: 0.88 },
+  normal: { reaction: 0, spread: 1, fireDelay: 1, coverChance: 1, nadeInterval: 1, nadeChance: 1, capture: 1 },
+  hard: { reaction: 0.25, spread: 0.55, fireDelay: 0.85, coverChance: 1, nadeInterval: 0.6, nadeChance: 1, capture: 1.12 },
+};
+
+export function isDifficulty(v: unknown): v is Difficulty {
+  return v === "easy" || v === "normal" || v === "hard";
+}
+
+export function loadDifficulty(): Difficulty {
+  try {
+    const v = localStorage.getItem(DIFFICULTY_KEY);
+    if (isDifficulty(v)) return v;
+  } catch {
+    /* storage unavailable */
+  }
+  return "normal";
+}
 
 export const PICKUP_LABEL: Record<string, string> = {
   shotgun: "Combat Shotgun",

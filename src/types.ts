@@ -100,3 +100,23 @@ export interface Waypoint {
   x: number;
   z: number;
 }
+
+export type Difficulty = "easy" | "normal" | "hard";
+
+/** Tuning for the enemy (Red) bots and commander. `normal` reproduces the pre-difficulty behaviour. */
+export interface DifficultyParams {
+  /** Seconds an AI waits after first lining up a target before its first shot (randomised 50-100%). */
+  reaction: number;
+  /** Multiplier on the AI's aim spread. */
+  spread: number;
+  /** Multiplier on the delay between AI shots. */
+  fireDelay: number;
+  /** Chance an AI looks for cover when it meets a new threat; otherwise it fights in the open. */
+  coverChance: number;
+  /** Multiplier on the AI's grenade think interval (larger = fewer throws). */
+  nadeInterval: number;
+  /** Chance a grenade opportunity is actually taken. */
+  nadeChance: number;
+  /** Multiplier on AI move speed (capture pressure). */
+  capture: number;
+}

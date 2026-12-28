@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
-import { PICKUP_LABEL, WEAPONS } from "./data";
+import { DIFFICULTY, PICKUP_LABEL, WEAPONS } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
 import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
 import { buildMap } from "./maps";
@@ -25,9 +25,9 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
-import type { Faction, SaveData, WeaponId } from "./types";
+import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
 export interface MatchStats {
   captures: number;
@@ -46,6 +46,8 @@ export interface GameOptions {
   revives?: boolean;
   map?: MapId;
   night?: boolean;
+  /** Enemy (Red) AI difficulty; defaults to normal. Ignored in spectator modes. */
+  difficulty?: Difficulty;
 }
 
 export interface TeamScore {
@@ -462,6 +464,8 @@ export class Game {
   })();
   private stick = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
   private aim = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
+  /** Finger resting on the FIRE button; dx/dy are pixels dragged since the last frame. */
+  private fireDrag = { id: -1, lastX: 0, lastY: 0, dx: 0, dy: 0 };
   private actionQueued = false;
   private actionLabel = "";
   private actionHeld = false;
@@ -594,6 +598,10 @@ export class Game {
   private uavUntil = 0;
   private mapId: MapId = "residential";
   private night = false;
+  private difficulty: Difficulty = "normal";
+  /** Per-actor shot gate for AI reaction time, and consecutive stuck counts. */
+  private reactGate = new Map<number, { last: number; until: number }>();
+  private stuckStreak = new Map<number, number>();
   private lampRig: LampRig | null = null;
   private flashLight: THREE.PointLight | null = null;
   private flashLife = 0;
@@ -631,6 +639,7 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.mapId = options.map ?? "residential";
     this.night = options.night === true;
+    this.difficulty = options.difficulty ?? "normal";
     const tod = timeOfDay(this.night);
     this.scene.background = new THREE.Color(tod.background);
     this.scene.fog = new THREE.Fog(tod.fog, tod.fogNear, tod.fogFar);
@@ -1151,13 +1160,15 @@ export class Game {
     const ctx = canvas.getContext("2d")!;
     const grad = ctx.createLinearGradient(0, 0, 0, 64);
     if (this.night) {
-      grad.addColorStop(0, "#04060e");
-      grad.addColorStop(0.5, "#0d1630");
+      grad.addColorStop(0, "#03050c");
+      grad.addColorStop(0.42, "#0b1430");
+      grad.addColorStop(0.5, "#1c2a4a"); // faint horizon glow from the city
       grad.addColorStop(1, "#141c2c");
     } else {
-      grad.addColorStop(0, "#4d6f96");
-      grad.addColorStop(0.48, "#d7b48a");
-      grad.addColorStop(1, "#8aa0b2");
+      grad.addColorStop(0, "#3f6590");
+      grad.addColorStop(0.4, "#8fb0cf");
+      grad.addColorStop(0.49, "#e2c294"); // warm haze at the horizon
+      grad.addColorStop(1, "#9aa8b2");
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 16, 64);
@@ -1267,6 +1278,8 @@ export class Game {
     this.stuckSample.clear();
     this.progress.clear();
     this.stuckAnchor.clear();
+    this.stuckStreak.clear();
+    this.reactGate.clear();
     this.gatePick.clear();
     this.duel = { blue: this.emptyTelemetry(), red: this.emptyTelemetry() };
     this.contestLogged = new Set();
@@ -1729,19 +1742,53 @@ export class Game {
       if (this.aim.id === -2) this.endJoy("aim");
     });
 
-    const hold = (id: string, on: (v: boolean) => void) => {
-      const el = $(id);
-      el.addEventListener("pointerdown", (e) => {
+    // FIRE is draggable: a touch fires while held, and sliding that same finger turns the camera (Touch.identifier
+    // tracked, so it stays independent of the move stick and the other buttons). Mouse keeps plain press-and-hold.
+    const fireBtn = $("btn-fire");
+    fireBtn.addEventListener(
+      "touchstart",
+      (e) => {
         e.preventDefault();
+        const t = e.changedTouches[0];
+        if (!t || this.fireDrag.id >= 0) return;
         this.audio.unlock();
-        on(true);
-      });
-      el.addEventListener("pointerup", () => on(false));
-      el.addEventListener("pointercancel", () => on(false));
-      el.addEventListener("pointerleave", () => on(false));
+        this.fireDrag = { id: t.identifier, lastX: t.clientX, lastY: t.clientY, dx: 0, dy: 0 };
+        this.fireHeld = true;
+        fireBtn.classList.add("held");
+      },
+      { passive: false },
+    );
+    const fireTrack = (end: boolean) => (e: TouchEvent) => {
+      if (this.fireDrag.id < 0) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== this.fireDrag.id) continue;
+        e.preventDefault();
+        if (end) {
+          this.fireDrag = { id: -1, lastX: 0, lastY: 0, dx: 0, dy: 0 };
+          this.fireHeld = false;
+          fireBtn.classList.remove("held");
+        } else {
+          this.fireDrag.dx += t.clientX - this.fireDrag.lastX;
+          this.fireDrag.dy += t.clientY - this.fireDrag.lastY;
+          this.fireDrag.lastX = t.clientX;
+          this.fireDrag.lastY = t.clientY;
+        }
+      }
     };
-    hold("btn-fire", (v) => {
-      this.fireHeld = v;
+    window.addEventListener("touchmove", fireTrack(false), { passive: false });
+    window.addEventListener("touchend", fireTrack(true), { passive: false });
+    window.addEventListener("touchcancel", fireTrack(true), { passive: false });
+    fireBtn.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
+      e.preventDefault();
+      this.audio.unlock();
+      this.fireHeld = true;
+    });
+    fireBtn.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "mouse") this.fireHeld = false;
+    });
+    fireBtn.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse") this.fireHeld = false;
     });
     $("btn-grenade").addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -1953,6 +2000,26 @@ export class Game {
     return this.aiDuel || this.ai3v3 || this.aiMatch;
   }
 
+  /** Drives the procedural soldier animation (stride, lean, aim, reload, crouch, death fall) for every actor. */
+  private animateSoldiers(dt: number): void {
+    const all: Actor[] = [...this.commanders(), ...this.bots];
+    for (const a of all) {
+      const isPlayer = a.kind === "player";
+      const aimed = a.flash > 0 || a.combat !== "" || (isPlayer && this.ads);
+      animateSoldier(a.model, dt, {
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        alive: a.alive,
+        crouch: a.crouch,
+        sprint: isPlayer && this.sprinting,
+        aim: aimed ? 1 : 0.45,
+        reloading: a.reload > 0,
+      });
+      if (isPlayer && !a.alive && this.firstPerson) a.model.root.visible = false;
+    }
+  }
+
   private commanders(): Actor[] {
     return this.ai3v3 ? [this.player, this.commander, ...this.extraCommanders] : [this.player, this.commander];
   }
@@ -1975,7 +2042,7 @@ export class Game {
     if (this.lampRig) this.lampRig.update(dt, this.camera.position.x, this.camera.position.z);
     if (this.flashLight) {
       this.flashLife = Math.max(0, this.flashLife - dt);
-      this.flashLight.intensity = this.flashLife > 0 ? 5.5 * (this.flashLife / 0.07) : 0;
+      this.flashLight.intensity = this.flashLife > 0 ? 8 * (this.flashLife / 0.07) : 0;
     }
     this.updateSquad();
     this.updateProtection();
@@ -2001,9 +2068,9 @@ export class Game {
     updateDoors(this.city.doors, dt);
     this.updateRockets(dt);
     this.updateTracers(dt);
+    this.animateSoldiers(dt);
     this.bots = this.bots.filter((b) => {
       if (b.alive) return true;
-      b.model.root.visible = false;
       const diedAt = (b as Actor & { diedAt?: number }).diedAt ?? this.time;
       if (this.killCam && !this.player.alive) return true;
       if (this.time - diedAt < 2) return true;
@@ -2036,6 +2103,15 @@ export class Game {
         this.exitMortar();
       }
       return;
+    }
+    if (this.fireDrag.id >= 0 && (this.fireDrag.dx || this.fireDrag.dy)) {
+      // Drag-aim from the FIRE finger: pixel deltas, scaled down while zoomed.
+      const k = 0.0042 * this.zoomScale();
+      this.yaw -= this.fireDrag.dx * k;
+      this.pitch -= this.fireDrag.dy * k;
+      this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
+      this.fireDrag.dx = 0;
+      this.fireDrag.dy = 0;
     }
     if (this.aim.active) {
       const assist = this.touchMode ? this.aimAssist() : null;
@@ -2120,6 +2196,15 @@ export class Game {
     const state = typeof weapon === "string" ? null : weapon;
     if (actor.cooldown > 0 || actor.reload > 0) return;
     if (!fromPlayer && !this.shotIsClear(actor)) return;
+    const dp = fromPlayer ? DIFFICULTY.normal : this.diffFor(actor);
+    if (!fromPlayer && dp.reaction > 0) {
+      // Reaction time: a pause before the first shot after the AI has not been shooting for a moment.
+      const gate = this.reactGate.get(actor.id) ?? { last: -99, until: 0 };
+      if (this.time - gate.last > 0.9) gate.until = this.time + dp.reaction * (0.5 + Math.random() * 0.5);
+      gate.last = this.time;
+      this.reactGate.set(actor.id, gate);
+      if (this.time < gate.until) return;
+    }
     if (state && state.mag <= 0) {
       if (fromPlayer) this.reload();
       return;
@@ -2130,7 +2215,7 @@ export class Game {
       return;
     }
     if (actor.crouch || actor.combat === "peek" || actor.combat === "hold") this.coverShots += 1;
-    actor.cooldown = fromPlayer ? 60 / def.rpm : Math.max(0.32, 60 / def.rpm);
+    actor.cooldown = fromPlayer ? 60 / def.rpm : Math.max(0.32, 60 / def.rpm) * dp.fireDelay;
     if (state) state.mag -= 1;
     else actor.mag -= 1;
     actor.shotsFired += 1;
@@ -2143,7 +2228,7 @@ export class Game {
 
     const origin = this.muzzle(actor, fromPlayer);
     const tight = fromPlayer ? 1 - 0.55 * this.adsT : 1;
-    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
+    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : (def.spread + (actor.kind === "bot" ? 0.07 : 0.03)) * dp.spread);
     if (def.projectile) {
       this.spawnRocket(origin, dir, actor.faction, fromPlayer, actor.id);
       return;
@@ -2153,6 +2238,12 @@ export class Game {
       const dmg = fromPlayer ? def.damage : def.damage * (actor.kind === "commander" ? 0.62 : 0.38);
       this.hitscan(actor, origin, shot, dmg, def.range, fromPlayer);
     }
+  }
+
+  /** Difficulty tuning for an AI actor: only the enemy (Red) side scales, and never in spectator modes. */
+  private diffFor(actor: Actor): DifficultyParams {
+    if (actor.faction !== "red" || this.spectator()) return DIFFICULTY.normal;
+    return DIFFICULTY[this.difficulty];
   }
 
   private muzzle(actor: Actor, fromPlayer: boolean): THREE.Vector3 {
@@ -2511,7 +2602,7 @@ export class Game {
       this.clearCombat(bot);
       this.nav.delete(bot.id);
     }
-    this.audio.ui();
+    this.audio.radio("order");
     this.announce(`Squad: ${SQUAD_LABEL[order]} (${squad.length} bot${squad.length > 1 ? "s" : ""})`);
   }
 
@@ -2666,7 +2757,7 @@ export class Game {
     }
     target.alive = false;
     target.hp = 0;
-    target.model.root.visible = false;
+    // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
     this.recordKill(target);
@@ -3343,7 +3434,7 @@ export class Game {
       return false;
     }
     if (actor.threatId !== threat.id || !actor.combat) {
-      const cover = this.pickCover(actor, threat);
+      const cover = Math.random() < this.diffFor(actor).coverChance ? this.pickCover(actor, threat) : null;
       actor.threatId = threat.id;
       if (cover) {
         actor.coverX = cover.x;
@@ -3479,7 +3570,9 @@ export class Game {
     if (!actor.alive || actor.turretId || actor.nades <= 0) return false;
     if (this.time < actor.nadeReadyAt || this.time < this.teamNadeReady[actor.faction]) return false;
     if (actor.nadeThink > 0) return false;
-    actor.nadeThink = 0.38 + Math.random() * 0.22;
+    const dp = this.diffFor(actor);
+    actor.nadeThink = (0.38 + Math.random() * 0.22) * dp.nadeInterval;
+    if (dp.nadeChance < 1 && Math.random() > dp.nadeChance) return false;
     const target = this.pickNadeTarget(actor);
     if (!target) return false;
     const lob = this.solveNadeLob(actor, target.x, target.z);
@@ -4159,21 +4252,55 @@ export class Game {
 
   private unstickBot(bot: Actor): void {
     if (this.aiFrozen) return;
-    if (bot.turretId || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
+    if (bot.turretId || this.aiTravel.busy(bot.id) || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
       this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+      this.stuckStreak.delete(bot.id);
       return;
     }
     const mark = this.stuckAnchor.get(bot.id);
     if (!mark || Math.hypot(bot.x - mark.x, bot.z - mark.z) > 1.15) {
       this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+      this.stuckStreak.delete(bot.id);
       return;
     }
     if (this.time - mark.t < 0.95) return;
+    // Tier 1 (~1s): sidestep / nudge. Tier 2 (~2s): also re-pick the route. Tier 3+: also switch objective or exit.
+    const streak = (this.stuckStreak.get(bot.id) ?? 0) + 1;
+    this.stuckStreak.set(bot.id, streak);
     this.nav.delete(bot.id);
     this.sidestep(bot);
     if (Math.hypot(bot.x - mark.x, bot.z - mark.z) < 0.7) this.sidestep(bot, 2.1);
     if (Math.hypot(bot.x - mark.x, bot.z - mark.z) < 1.15) this.rescueStuck(bot);
+    if (streak >= 2) this.repickRoute(bot, streak);
     this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+  }
+
+  /**
+   * Escalated stuck recovery: forget cached routes and ladder/zip intents, flip the strafe side, and
+   * (from the third consecutive failure) take another objective or leave a crane deck by zipline/parachute.
+   */
+  private repickRoute(actor: Actor, streak: number): void {
+    this.nav.delete(actor.id);
+    this.ladderIntent.delete(actor.id);
+    this.aiWalk.delete(actor.id);
+    actor.strafe *= -1;
+    actor.think = 0;
+    if (actor.holding || actor.turretId) return;
+    if (actor.y > 6 && this.city.dropPoints.length && streak >= 3 && !this.aiTravel.busy(actor.id)) {
+      const walk = this.chooseDeckExit(actor);
+      if (walk) {
+        // Back-dated so the deck-walk completes immediately and launches.
+        this.aiWalk.set(actor.id, { ...walk, t: this.time - 100 });
+        this.log("stuck", `${actor.label} stuck on a crane deck; forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit.`);
+        return;
+      }
+    }
+    if (actor.kind === "bot" && streak >= 3) {
+      const options = this.bases
+        .filter((base) => base.owner !== actor.faction && base.def.id !== actor.objectiveId)
+        .sort((a, b) => Math.hypot(a.def.x - actor.x, a.def.z - actor.z) - Math.hypot(b.def.x - actor.x, b.def.z - actor.z));
+      if (options.length) actor.objectiveId = options[0].def.id;
+    }
   }
 
   private rescueStuck(actor: Actor): void {
@@ -4434,7 +4561,8 @@ export class Game {
     if (actor.y > 6) {
       // Attackers on a crane they do not own stay to capture it.
       const crane = this.bases.find((b) => (b.def.y ?? 0) > 6 && Math.hypot(actor.x - b.def.x, actor.z - b.def.z) < b.def.radius + 1.5);
-      if (crane && crane.owner !== actor.faction) return false;
+      // (A forced exit from stuck recovery overrides the "stay and capture" rule.)
+      if (crane && crane.owner !== actor.faction && !this.aiWalk.has(actor.id)) return false;
       let walk = this.aiWalk.get(actor.id);
       if (!walk) {
         walk = this.chooseDeckExit(actor) ?? undefined;
@@ -4540,7 +4668,8 @@ export class Game {
     if (dist < 0.6 && !climbing) return;
     if (dist < 0.08) return;
     actor.yaw = Math.atan2(dx, dz);
-    const step = actor.speed * scale * (actor.crouch ? 0.62 : 1) * dt;
+    const pace = actor.kind === "player" ? 1 : this.diffFor(actor).capture;
+    const step = actor.speed * scale * pace * (actor.crouch ? 0.62 : 1) * dt;
     const beforeX = actor.x;
     const beforeZ = actor.z;
     this.moveActor(actor, (dx / dist) * step, (dz / dist) * step);
@@ -4927,7 +5056,7 @@ export class Game {
 
   private place(actor: Actor): void {
     const wide = actor.kind === "bot" ? 1 : 1.12;
-    actor.model.root.scale.set(wide, actor.crouch ? wide * 0.68 : wide, wide);
+    actor.model.root.scale.set(wide, wide * (1 - 0.32 * actor.model.anim.crouchK), wide);
     actor.model.root.position.set(actor.x, actor.y, actor.z);
     actor.model.root.rotation.y = actor.yaw;
     if (actor.kind !== "player" && !actor.turretId && this.player && this.commander) {
@@ -4990,9 +5119,11 @@ export class Game {
         base.capturing = null;
         if (!this.spectator() && faction === "red" && previous === "blue") {
           this.audio.baseLost();
+          this.audio.radio("lost");
           this.alertBanner(`BASE LOST — ${base.def.name}`);
         } else {
           this.audio.capture();
+          this.audio.radio("capture");
           if (faction === "blue" && !this.spectator()) {
             this.alertBanner(`BASE CAPTURED — ${base.def.name}`);
             this.addStreak();
@@ -5554,7 +5685,7 @@ export class Game {
     turret.model.flash.visible = true;
     turret.flash = 0.06;
     turret.shots += 1;
-    this.audio.gun("lmg");
+    this.audio.gun("turret");
     if (hitActor) {
       hitActor.lastHitBy = gunner?.id ?? (fromPlayer ? this.player.id : 0);
       hitActor.lastHitFaction = faction;

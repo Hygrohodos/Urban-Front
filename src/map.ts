@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { MeshBatch } from "./batch";
+import { texturedPlane } from "./textures";
 import { addLargeBuilding, type BuildingShell, type DoorDef } from "./buildings";
 import { addForts, type FortAnchor, type MortarAnchor, type StationAnchor, type TurretAnchor } from "./forts";
 import { addFenceRun, addStreetDetail, type BuildingAnchor, type FenceAnchor, type TankAnchor, type VehicleAnchor } from "./street";
@@ -7,7 +8,7 @@ import type { AABB, BaseDef, CoverPoint, LadderDef, PickupDef, Waypoint } from "
 import { env, type LampDef } from "./world/env";
 import { addStreetLight } from "./world/lights";
 
-export type MapId = "residential" | "mainstreet" | "docks";
+export type MapId = "residential" | "mainstreet" | "docks" | "bridges" | "railyard";
 
 /** Zipline cable between two crane decks (world coordinates, ends at standing height). */
 export interface ZipDef {
@@ -192,14 +193,11 @@ export function buildCity(): CityMap {
   const half = MAP_HALF;
   const batch = new MeshBatch();
 
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 8, half * 2 + 8), lambert(0x6a6258));
-  ground.rotation.x = -Math.PI / 2;
+  const ground = texturedPlane(half * 2 + 8, half * 2 + 8, 0x9a9488, "concrete");
   group.add(ground);
 
-  const roadMat = lambert(0x3c434c);
   for (const { x, z, w, d } of ROADS) {
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
-    road.rotation.x = -Math.PI / 2;
+    const road = texturedPlane(w, d, 0x636b74, "asphalt");
     road.position.set(x, 0.02, z);
     group.add(road);
   }

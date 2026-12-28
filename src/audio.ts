@@ -52,41 +52,80 @@ export class GameAudio {
   gun(kind: string, vol = 1): void {
     const v = Math.max(0, Math.min(1, vol));
     if (v <= 0.02) return;
+    // Every profile layers a bright crack (transient), a body (noise band) and a low thump for punch.
     switch (kind) {
       case "shotgun":
-        this.noise(0.2, 0.26 * v, 160, 1600);
-        this.tone(80, 0.16, "sawtooth", 0.07 * v, -35);
-        this.noise(0.08, 0.1 * v, 1200, 3600, 0.17); // pump tail
+        this.noise(0.03, 0.2 * v, 2000, 6000); // crack
+        this.noise(0.22, 0.3 * v, 140, 1500);
+        this.tone(70, 0.2, "sawtooth", 0.1 * v, -35);
+        this.tone(48, 0.25, "sine", 0.12 * v, -14); // chest thump
+        this.noise(0.08, 0.12 * v, 1200, 3600, 0.2); // pump tail
+        this.tone(320, 0.04, "square", 0.04 * v, -120, 0.24);
         break;
       case "sniper":
-        this.noise(0.1, 0.2 * v, 900, 4200);
-        this.tone(210, 0.2, "square", 0.045 * v, -120);
-        this.noise(0.5, 0.06 * v, 120, 700, 0.06); // long crack echo
+        this.noise(0.025, 0.28 * v, 2500, 8000);
+        this.noise(0.1, 0.22 * v, 900, 4200);
+        this.tone(200, 0.22, "square", 0.05 * v, -130);
+        this.tone(54, 0.3, "sine", 0.12 * v, -16);
+        this.noise(0.7, 0.07 * v, 100, 650, 0.07); // long crack echo
+        break;
+      case "turret":
+        this.noise(0.03, 0.14 * v, 1600, 5000);
+        this.noise(0.08, 0.16 * v, 300, 1800);
+        this.tone(88, 0.09, "sawtooth", 0.07 * v, -30);
+        this.tone(55, 0.1, "sine", 0.09 * v, -10);
+        this.tone(120, 0.05, "square", 0.03 * v, -40, 0.045); // double-barrel stagger
         break;
       case "lmg":
+        this.noise(0.03, 0.1 * v, 1400, 4500);
         this.noise(0.06, 0.13 * v, 400, 2200);
         this.tone(110, 0.06, "square", 0.04 * v, -30);
+        this.tone(60, 0.08, "sine", 0.07 * v, -10);
         break;
       case "rocket":
         this.noise(0.3, 0.18 * v, 120, 800);
         this.tone(64, 0.28, "sawtooth", 0.06 * v, 50);
         break;
       case "sidearm":
+        this.noise(0.02, 0.14 * v, 2200, 7000);
         this.noise(0.06, 0.12 * v, 900, 3200);
-        this.tone(260, 0.05, "square", 0.03 * v, -90);
+        this.tone(260, 0.05, "square", 0.035 * v, -90);
+        this.tone(95, 0.07, "sine", 0.05 * v, -20);
         break;
       case "burst":
+        this.noise(0.02, 0.14 * v, 1800, 6000);
         this.noise(0.05, 0.13 * v, 700, 3000);
-        this.tone(190, 0.05, "triangle", 0.04 * v, -60);
+        this.tone(190, 0.05, "triangle", 0.045 * v, -60);
+        this.tone(75, 0.06, "sine", 0.06 * v, -15);
         break;
       case "carbine":
+        this.noise(0.02, 0.13 * v, 1800, 6000);
         this.noise(0.07, 0.13 * v, 600, 2800);
-        this.tone(175, 0.06, "square", 0.035 * v, -55);
+        this.tone(175, 0.06, "square", 0.04 * v, -55);
+        this.tone(70, 0.07, "sine", 0.06 * v, -15);
         break;
-      default: // rifle
-        this.noise(0.09, 0.15 * v, 380, 2200);
-        this.tone(140, 0.08, "square", 0.04 * v, -45);
+      default: // assault rifle
+        this.noise(0.025, 0.16 * v, 1600, 5500);
+        this.noise(0.09, 0.16 * v, 380, 2200);
+        this.tone(140, 0.08, "square", 0.045 * v, -45);
+        this.tone(62, 0.09, "sine", 0.08 * v, -12);
     }
+  }
+
+  /** Short tactical radio beeps: squad orders, captures and lost bases. */
+  radio(kind: "order" | "capture" | "lost"): void {
+    this.noise(0.05, 0.03, 1800, 3400); // squelch
+    if (kind === "order") {
+      this.tone(1850, 0.05, "square", 0.025, 0, 0.04);
+      this.tone(1850, 0.05, "square", 0.025, 0, 0.12);
+    } else if (kind === "capture") {
+      this.tone(1500, 0.06, "square", 0.025, 0, 0.04);
+      this.tone(2000, 0.08, "square", 0.025, 0, 0.12);
+    } else {
+      this.tone(1500, 0.07, "square", 0.025, 0, 0.04);
+      this.tone(1100, 0.1, "square", 0.025, 0, 0.13);
+    }
+    this.noise(0.04, 0.025, 1800, 3400, 0.22); // tail squelch
   }
 
   /** Heavy explosion with a low rumble tail. `vol` (0..1) scales with distance, `size` with blast radius. */
@@ -94,8 +133,11 @@ export class GameAudio {
     const v = Math.max(0, Math.min(1, vol));
     if (v <= 0.02) return;
     const tail = Math.min(1.6, Math.max(0.6, size));
-    this.noise(0.45, 0.3 * v, 80, 800);
-    this.tone(58, 0.4, "sawtooth", 0.09 * v, -20);
+    this.noise(0.04, 0.3 * v, 1500, 6000); // initial crack
+    this.noise(0.55, 0.38 * v, 70, 900); // body of the blast
+    this.tone(58, 0.45, "sawtooth", 0.11 * v, -20);
+    this.tone(95, 0.18, "square", 0.04 * v, -50, 0.03); // debris / metal clank
+    this.noise(0.25, 0.08 * v, 900, 3000, 0.12); // falling debris
     this.tone(40, 0.9 * tail, "sine", 0.16 * v, -8); // sub rumble
     this.noise(0.9 * tail, 0.12 * v, 30, 220, 0.08); // rolling tail
   }
