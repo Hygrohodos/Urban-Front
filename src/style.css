@@ -328,3 +328,34 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .respawn { bottom: calc(8px + var(--safe-bottom)); width: min(460px, calc(100% - 12px)); }
   .spawn-pick { min-height: 32px; min-width: 92px; padding: 4px 7px; }
 }
+
+/* Manned mortar: enlarged map with a draggable reticle. */
+.mortar-ui {
+  position: absolute; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; gap: 14px;
+  padding: calc(8px + var(--safe-top)) calc(8px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(8px + var(--safe-left));
+  background: rgba(6, 9, 13, 0.82);
+}
+.mortar-ui canvas {
+  width: min(calc(100dvh - 24px), calc(100vw - 210px)); height: min(calc(100dvh - 24px), calc(100vw - 210px));
+  border: 1px solid var(--line); border-radius: 10px; touch-action: none; cursor: crosshair; background: #1b2128;
+}
+.mortar-panel { display: flex; flex-direction: column; gap: 10px; width: 180px; }
+.mortar-title { letter-spacing: 0.16em; color: var(--amber); }
+.mortar-status { font-size: 22px; font-weight: 800; letter-spacing: 0.08em; }
+.mortar-status[data-phase="ready"] { color: var(--good); }
+.mortar-status[data-phase="flight"] { color: var(--amber); }
+.mortar-status[data-phase="reloading"] { color: var(--red); }
+.mortar-info { font-size: 12px; color: var(--muted); line-height: 1.4; min-height: 5.6em; }
+.mortar-btn {
+  min-height: 52px; border-radius: 12px; border: 1px solid var(--line); background: rgba(20, 28, 38, 0.9);
+  color: var(--text); font-weight: 800; letter-spacing: 0.1em; font-size: 16px; touch-action: manipulation;
+}
+.mortar-btn.fire { background: var(--red); border-color: transparent; color: white; }
+.mortar-btn:disabled { opacity: 0.4; }
+@media (orientation: portrait) {
+  .mortar-ui { flex-direction: column; }
+  .mortar-ui canvas { width: min(calc(100vw - 16px), calc(100dvh - 210px)); height: min(calc(100vw - 16px), calc(100dvh - 210px)); }
+  .mortar-panel { width: min(100%, 420px); display: grid; grid-template-columns: 1fr 1fr; }
+  .mortar-title, .mortar-status, .mortar-info { grid-column: 1 / -1; }
+  .mortar-info { min-height: 0; }
+}

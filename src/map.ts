@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { MeshBatch } from "./batch";
 import { addLargeBuilding, type BuildingShell, type DoorDef } from "./buildings";
-import { addForts, type FortAnchor, type StationAnchor, type TurretAnchor } from "./forts";
+import { addForts, type FortAnchor, type MortarAnchor, type StationAnchor, type TurretAnchor } from "./forts";
 import { addStreetDetail, type BuildingAnchor, type FenceAnchor, type TankAnchor, type VehicleAnchor } from "./street";
 import type { AABB, BaseDef, CoverPoint, LadderDef, PickupDef, Waypoint } from "./types";
 
@@ -25,6 +25,8 @@ export interface CityMap {
   turrets: TurretAnchor[];
   doors: DoorDef[];
   shells: BuildingShell[];
+  mortars: MortarAnchor[];
+  roads: RoadRect[];
   groundHeight: (x: number, z: number) => number;
   half: number;
 }
@@ -66,15 +68,44 @@ function windows(batch: MeshBatch, x: number, z: number, w: number, h: number, d
   }
 }
 
-export const OVERPASS_Z0 = 27.0;
-export const OVERPASS_Z1 = 37.8;
-export const OVERPASS_DECK_Y = 2.8;
+/** Street grid: avenues run north-south at these x values, cross streets east-west at these z values. */
+export const STREET_LINES = [-32, 0, 32];
+/** Every street is this wide, so a fort (max half-size 7.8) fits inside an intersection. */
+export const STREET_WIDTH = 16;
+export const MAP_HALF = 62;
 
-export function groundHeight(x: number, z: number): number {
-  if (z < OVERPASS_Z0 || z > OVERPASS_Z1) return 0;
-  if (x >= -2 && x <= 18) return OVERPASS_DECK_Y;
-  if (x > -8 && x < -2) return ((x + 8) / 6) * OVERPASS_DECK_Y;
-  if (x > 18 && x < 24) return ((24 - x) / 6) * OVERPASS_DECK_Y;
+export interface RoadRect {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+}
+
+/** Road rectangles (center + size) for rendering, the minimap and layout checks. */
+export const ROADS: RoadRect[] = [
+  ...STREET_LINES.map((x) => ({ x, z: 0, w: STREET_WIDTH, d: MAP_HALF * 2 })),
+  ...STREET_LINES.map((z) => ({ x: 0, z, w: MAP_HALF * 2, d: STREET_WIDTH })),
+];
+
+/**
+ * All seven bases. The four field bases sit dead-center in the four corner intersections, the plaza in the
+ * middle one, and the HQs at the two ends of the central avenue. Layout is point-symmetric, so:
+ *   Blue HQ -> Central Plaza          = 54.00   Red HQ -> Central Plaza          = 54.00
+ *   Blue HQ -> Outpost / Depot        = 38.83   Red HQ -> Comms / North Crossing = 38.83
+ *   Blue HQ -> Comms / North Crossing = 91.76   Red HQ -> Outpost / Depot        = 91.76
+ */
+export const BASE_DEFS: BaseDef[] = [
+  { id: "blue-hq", name: "Blue HQ", x: 0, z: -54, radius: 6.2, home: "blue" },
+  { id: "red-hq", name: "Red HQ", x: 0, z: 54, radius: 6.2, home: "red" },
+  { id: "plaza", name: "Central Plaza", x: 0, z: 0, radius: 5.4, home: null },
+  { id: "outpost", name: "Outpost", x: -32, z: -32, radius: 5.2, home: null },
+  { id: "depot", name: "Supply Depot", x: 32, z: -32, radius: 5.2, home: null },
+  { id: "comms", name: "Comms Tower", x: -32, z: 32, radius: 5.2, home: null },
+  { id: "north-crossing", name: "North Crossing", x: 32, z: 32, radius: 5.2, home: null },
+];
+
+/** The map is flat: there is no elevated terrain. */
+export function groundHeight(_x: number, _z: number): number {
   return 0;
 }
 
@@ -85,7 +116,7 @@ export function buildCity(): CityMap {
   const ladders: LadderDef[] = [];
   const doors: DoorDef[] = [];
   const shells: BuildingShell[] = [];
-  const half = 62;
+  const half = MAP_HALF;
   const batch = new MeshBatch();
 
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 8, half * 2 + 8), lambert(0x6a6258));
@@ -93,47 +124,56 @@ export function buildCity(): CityMap {
   group.add(ground);
 
   const roadMat = lambert(0x3c434c);
-  const roads: Array<[number, number, number, number]> = [
-    [0, 0, 14, half * 2],
-    [0, 0, half * 2, 12],
-    [0, -32, half * 2, 10],
-    [0, 32, half * 2, 10],
-    [-32, 0, 10, half * 2],
-    [32, 0, 10, half * 2],
-  ];
-  for (const [x, z, w, d] of roads) {
+  for (const { x, z, w, d } of ROADS) {
     const road = new THREE.Mesh(new THREE.PlaneGeometry(w, d), roadMat);
     road.rotation.x = -Math.PI / 2;
     road.position.set(x, 0.02, z);
     group.add(road);
   }
 
-  for (let z = -56; z <= 56; z += 6) batch.box(0, 0.03, z, 0.28, 0.02, 2.4, 0xd8c27a);
-  for (let x = -56; x <= 56; x += 6) batch.box(x, 0.03, 0, 2.4, 0.02, 0.28, 0xd8c27a);
+  // Lane dashes along street centerlines (skipped inside intersections).
+  const inIntersection = (v: number) => STREET_LINES.some((line) => Math.abs(v - line) < STREET_WIDTH / 2 + 1);
+  for (const line of STREET_LINES) {
+    for (let t = -56; t <= 56; t += 6) {
+      if (!inIntersection(t)) {
+        batch.box(line, 0.03, t, 0.28, 0.02, 2.4, 0xd8c27a);
+        batch.box(t, 0.03, line, 2.4, 0.02, 0.28, 0xd8c27a);
+      }
+    }
+  }
 
+  // City blocks sit between the streets (block edges at |v| = 8, 24, 40 and the map wall at 62).
+  // Every building keeps at least 2.5 units of sidewalk between its walls and any asphalt.
   const buildings: Array<[number, number, number, number, number, number]> = [
-    [-42, -48, 12, 10, 12, 0x5c534c],
-    [-42, -16, 12, 12, 8, 0x4e5962],
-    [-42, 6, 12, 10, 13, 0x5a5048],
-    [-42, 46, 12, 10, 11, 0x4f5960],
-    [-18, 46, 12, 10, 9, 0x62584e],
-    [42, -48, 12, 10, 8, 0x555e66],
-    [42, -16, 12, 12, 9, 0x5d564e],
-    [42, 8, 12, 12, 14, 0x4c5964],
-    [42, 46, 12, 10, 10, 0x586068],
-    [23.5, 50.8, 10, 5.6, 9, 0x6a6056],
-    [-18, -50, 10, 8, 8, 0x6d6258],
-    [18, -48, 10, 8, 7, 0x6b6156],
-    [-40, 30, 12, 10, 10, 0x74685c],
-    [46, 28, 10, 10, 11, 0x64584c],
-    [-40, -32, 12, 10, 9, 0x5c534a],
-    [46, -34, 10, 10, 8, 0x705f52],
-    [-13.2, 6.0, 5.2, 5.2, 7, 0x7a6a58],
-    [13.2, -5.6, 6.0, 5.6, 8, 0x6e6256],
-    [-17.4, -41.0, 6.2, 5.6, 6, 0x65584c],
-    [16, 42, 8, 7, 7, 0x5a534c],
-    [-10, -34, 6, 6, ONE_STORY_HEIGHT, 0x6a5d50],
-    [11, -34, 6, 5, ONE_STORY_HEIGHT, 0x5e564c],
+    // Inner blocks (one large building each, doors on the east/west faces).
+    [-16, -16, 10, 10, 9, 0x4e5962],
+    [16, -16, 10, 10, 9, 0x5d564e],
+    [-16, 16, 10, 10, 13, 0x5a5048],
+    [16, 16, 10, 10, 14, 0x4c5964],
+    // HQ-side blocks.
+    [-16, -47.5, 10, 9, 8, 0x6d6258],
+    [16, -47.5, 10, 9, 7, 0x6b6156],
+    [-16, 47.5, 10, 9, 9, 0x62584e],
+    [16, 47.5, 10, 9, 10, 0x586068],
+    // Outer flank blocks.
+    [-51, -16, 12, 10, 12, 0x5c534c],
+    [51, -16, 12, 10, 8, 0x555e66],
+    [-51, 16, 12, 10, 11, 0x4f5960],
+    [51, 16, 12, 10, 10, 0x64584c],
+    // Corner blocks (two large buildings each).
+    [-46, -48, 7, 9, 9, 0x5c534a],
+    [-56.5, -48, 7, 9, 8, 0x74685c],
+    [46, -48, 7, 9, 8, 0x705f52],
+    [56.5, -48, 7, 9, 11, 0x5d564e],
+    [-46, 48, 7, 9, 10, 0x6a6056],
+    [-56.5, 48, 7, 9, 9, 0x7a6a58],
+    [46, 48, 7, 9, 8, 0x6e6256],
+    [56.5, 48, 7, 9, 12, 0x65584c],
+    // One-story roof-access buildings behind the HQ-side blocks.
+    [-16, -57.5, 6, 5, ONE_STORY_HEIGHT, 0x6a5d50],
+    [16, -57.5, 6, 5, ONE_STORY_HEIGHT, 0x5e564c],
+    [-16, 57.5, 6, 5, ONE_STORY_HEIGHT, 0x6a5d50],
+    [16, 57.5, 6, 5, ONE_STORY_HEIGHT, 0x5e564c],
   ];
 
   const addLadder = (id: string, x: number, z: number, nx: number, nz: number, top: number, roofX: number, roofZ: number) => {
@@ -167,30 +207,23 @@ export function buildCity(): CityMap {
   }
 
   // Ruined storefront shells and alley walls
-  addBox(batch, colliders, -12, 1.6, -8, 5, 3.2, 1.1, 0x8a7a68);
-  addBox(batch, colliders, 12, 1.4, 9, 5, 2.8, 1.1, 0x7d7062);
-  addBox(batch, colliders, -18, 1.3, -8, 1.1, 2.6, 6, 0x7d7064);
-  addBox(batch, colliders, 20, 1.2, 6, 1.1, 2.4, 5.5, 0x74685c);
-  addBox(batch, colliders, -8, 0.7, 14, 2.2, 1.4, 1.6, 0x5c564e);
-  addBox(batch, colliders, 11.6, 0.55, -18, 1.6, 1.1, 1.4, 0x4e4944);
+  // Street barricades: all sit in the street lanes, away from fort gateways and building doors.
+  addBox(batch, colliders, -13, 1.6, -4.2, 5, 3.2, 1.1, 0x8a7a68);
+  addBox(batch, colliders, 13, 1.4, 4.2, 5, 2.8, 1.1, 0x7d7062);
+  addBox(batch, colliders, -4.4, 0.7, 28, 2.2, 1.4, 1.6, 0x5c564e);
+  addBox(batch, colliders, 4.4, 0.55, -28, 1.6, 1.1, 1.4, 0x4e4944);
   // Mantle ledge: three-quarter story, reachable by climb but not by a standing jump.
-  addBox(batch, colliders, 6.2, (ONE_STORY_HEIGHT * 0.75) / 2, -28, 3.4, ONE_STORY_HEIGHT * 0.75, 2.2, 0x7a7064);
-  // Keep the west lane beside the south one-story building open, and leave the roof step on the north face.
-  addBox(batch, colliders, -12.4, 0.6, -38.6, 1.4, 1.2, 1.4, 0x6b5a3e);
-  addBox(batch, colliders, -12.4, 1.8, -38.6, 1.2, 1.2, 1.2, 0x5c4c34);
-  addBox(batch, colliders, -10, 0.45, -30.2, 1.5, 0.9, 1.4, 0x74685a);
-  batch.box(-12, 2.7, -7.2, 4.2, 0.12, 1.4, 0x8d3d3d);
+  addBox(batch, colliders, 10, (ONE_STORY_HEIGHT * 0.75) / 2, -28.6, 3.4, ONE_STORY_HEIGHT * 0.75, 2.2, 0x7a7064);
+  addBox(batch, colliders, -10, 0.45, 28.6, 1.5, 0.9, 1.4, 0x74685a);
 
   const sand = 0xb7a27a;
   const bags: Array<[number, number, number, number]> = [
-    [-6, -20, 4.2, 1.1],
-    [9.6, 21.6, 4.2, 1.1],
-    [-20.6, 1.4, 1.1, 3.4],
-    [18.8, -2.2, 1.1, 3.2],
-    [-4, 22, 3.6, 1.1],
-    [4, -24, 3.6, 1.1],
-    [-28.6, -4.2, 3.4, 1.1],
-    [34.8, 12.8, 1.1, 3.2],
+    [-5, -20, 4.2, 1.1],
+    [5, 20, 4.2, 1.1],
+    [-21, -1.5, 1.1, 3.4],
+    [21, 1.5, 1.1, 3.2],
+    [-4, -27, 3.6, 1.1],
+    [4, 27, 3.6, 1.1],
     [-9.4, -38.6, 3.2, 1.1],
     [9.4, 38.6, 3.2, 1.1],
   ];
@@ -200,16 +233,16 @@ export function buildCity(): CityMap {
   }
 
   const crates: Array<[number, number]> = [
-    [-10, -12],
-    [11, 14],
-    [-30, 24],
-    [30, -28],
-    [-19.4, 36],
-    [16, -36],
-    [-32.2, -34],
-    [36, 22],
-    [-33.4, 12.4],
-    [9, -9],
+    [-4.5, 9.2],
+    [4.5, -9.2],
+    [-24, 4.5],
+    [24, -4.5],
+    [-36.5, -10],
+    [36.5, 10],
+    [4.5, -37],
+    [-4.5, 37],
+    [-20, -35.5],
+    [20, 35.5],
   ];
   for (const [x, z] of crates) {
     addBox(batch, colliders, x, 0.6, z, 1.4, 1.2, 1.4, 0x6b5a3e);
@@ -220,27 +253,18 @@ export function buildCity(): CityMap {
 
   // Streetlamps
   for (const [x, z] of [
-    [-10.7, -24.2],
-    [10.7, -24.2],
-    [-10.7, 24.2],
-    [10.7, 24.2],
-    [-9.4, 2.2],
-    [9.1, -1.2],
-    [-24, -40.4],
-    [28.6, 30.2],
+    [-8.6, -24.6],
+    [8.6, -24.6],
+    [-8.6, 24.6],
+    [8.6, 24.6],
+    [-24.6, -8.6],
+    [24.6, -8.6],
+    [-24.6, 8.6],
+    [24.6, 8.6],
   ] as Array<[number, number]>) {
     batch.box(x, 2.1, z, 0.16, 4.2, 0.16, 0x2a3136);
     batch.box(x, 4.2, z, 0.5, 0.18, 0.5, 0xffe2a8, 0xffc978);
     colliders.push({ minX: x - 0.2, maxX: x + 0.2, minZ: z - 0.2, maxZ: z + 0.2, minY: 0, maxY: 4.2 });
-  }
-
-  // Overpass deck and rails, widened so the elevated fort and corner turrets fit.
-  const deckDepth = OVERPASS_Z1 - OVERPASS_Z0;
-  batch.box(8, 2.62, 32.4, 22, 0.35, deckDepth, 0x4a5158);
-  addBox(batch, colliders, 8, 3.3, OVERPASS_Z0 + 0.12, 20, 1.1, 0.28, 0x6d767e);
-  addBox(batch, colliders, 8, 3.3, OVERPASS_Z1 - 0.12, 20, 1.1, 0.28, 0x6d767e);
-  for (const x of [-1, 8, 17]) {
-    addBox(batch, colliders, x, 1.3, 32.4, 0.7, 2.6, 0.7, 0x3e464c);
   }
 
   // Boundary walls
@@ -258,212 +282,59 @@ export function buildCity(): CityMap {
   redYard.position.set(0, 0.03, 54);
   group.add(blueYard, redYard);
 
-  // Comms tower landmark, shifted north so the mini-fort and corner turrets stay clear.
+  // Comms tower landmark on the sidewalk corner beside the Comms Tower intersection.
   const tower = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 1.1, 16, 8), lambert(0x8b949c));
-  tower.position.set(-28, 8, 25.4);
+  tower.position.set(-42, 8, 9.6);
   const dish = new THREE.Mesh(new THREE.SphereGeometry(1.3, 8, 6), lambert(0xc5ced6));
-  dish.position.set(-28, 16.2, 25.4);
+  dish.position.set(-42, 16.2, 9.6);
   group.add(tower, dish);
-  colliders.push({ minX: -29.2, maxX: -26.8, minZ: 24.2, maxZ: 26.6, minY: 0, maxY: 16 });
+  colliders.push({ minX: -43.2, maxX: -40.8, minZ: 8.4, maxZ: 10.8, minY: 0, maxY: 16 });
 
-  const fortBuild = addForts(group, colliders, cover, [
-    { id: "blue-hq", name: "Blue HQ", x: 0, z: -54, radius: 6.2, home: "blue" },
-    { id: "red-hq", name: "Red HQ", x: 0, z: 54, radius: 6.2, home: "red" },
-    { id: "plaza", name: "Central Plaza", x: 0, z: 0, radius: 5.4, home: null },
-    { id: "comms", name: "Comms Tower", x: -24, z: 16, radius: 5.2, home: null },
-    { id: "depot", name: "Supply Depot", x: 26, z: -16, radius: 5.2, home: null },
-    { id: "overpass", name: "Overpass", x: 8, z: 32.4, radius: 4.6, home: null },
-    { id: "outpost", name: "Outpost", x: -24, z: -30, radius: 5.2, home: null },
-  ], groundHeight);
+  const fortBuild = addForts(group, colliders, cover, BASE_DEFS, groundHeight);
   batch.finish(group);
 
-  const bases: BaseDef[] = [
-    { id: "blue-hq", name: "Blue HQ", x: 0, z: -54, radius: 6.2, home: "blue" },
-    { id: "red-hq", name: "Red HQ", x: 0, z: 54, radius: 6.2, home: "red" },
-    { id: "plaza", name: "Central Plaza", x: 0, z: 0, radius: 5.4, home: null },
-    { id: "comms", name: "Comms Tower", x: -24, z: 16, radius: 5.2, home: null },
-    { id: "depot", name: "Supply Depot", x: 26, z: -16, radius: 5.2, home: null },
-    { id: "overpass", name: "Overpass", x: 8, z: 32.4, radius: 4.6, home: null },
-    { id: "outpost", name: "Outpost", x: -24, z: -30, radius: 5.2, home: null },
-  ];
+  const bases: BaseDef[] = BASE_DEFS.map((def) => ({ ...def }));
 
+  // Pickups are point-mirrored, (x, z) -> (-x, -z), between the Blue (south) and Red (north) halves.
   const pickups: PickupDef[] = [
-    { id: "p-shot", kind: "shotgun", x: -16, z: -6 },
-    { id: "p-rocket", kind: "rocket", x: 26.2, z: -26.6 },
-    { id: "p-lmg", kind: "lmg", x: -22.4, z: -1.6 },
-    { id: "p-sniper", kind: "sniper", x: 18.6, z: 2.4 },
-    { id: "p-shield-a", kind: "shield", x: -10.8, z: -40.0 },
-    { id: "p-shield-b", kind: "shield", x: 18, z: 22 },
-    { id: "p-med-a", kind: "medkit", x: 8.8, z: -3.4 },
-    { id: "p-med-b", kind: "medkit", x: -22, z: 4 },
-    { id: "p-med-c", kind: "medkit", x: 4, z: 44 },
-    { id: "p-med-d", kind: "medkit", x: -4, z: -44 },
-    { id: "p-nade-a", kind: "grenade", x: -9.2, z: -13.4 },
-    { id: "p-nade-b", kind: "grenade", x: 11.4, z: 15.6 },
-    { id: "p-nade-c", kind: "grenade", x: -26.4, z: -6.2 },
-    { id: "p-roof-shield", kind: "shield", x: -10, z: -34, y: ONE_STORY_HEIGHT },
-    { id: "p-roof-sniper", kind: "sniper", x: 11, z: -34, y: ONE_STORY_HEIGHT },
+    { id: "p-shot", kind: "shotgun", x: -17, z: -3.5 },
+    { id: "p-lmg", kind: "lmg", x: 17, z: 3.5 },
+    { id: "p-rocket", kind: "rocket", x: 35, z: -16 },
+    { id: "p-rocket-red", kind: "rocket", x: -35, z: 16 },
+    { id: "p-shield-a", kind: "shield", x: -3, z: -36.5 },
+    { id: "p-shield-b", kind: "shield", x: 3, z: 36.5 },
+    { id: "p-med-a", kind: "medkit", x: 10.5, z: -3.5 },
+    { id: "p-med-b", kind: "medkit", x: -10.5, z: 3.5 },
+    { id: "p-med-c", kind: "medkit", x: -2.5, z: 44.5 },
+    { id: "p-med-d", kind: "medkit", x: 2.5, z: -44.5 },
+    { id: "p-nade-a", kind: "grenade", x: 2, z: -20 },
+    { id: "p-nade-b", kind: "grenade", x: -2, z: 20 },
+    { id: "p-nade-c", kind: "grenade", x: -34, z: -4 },
+    { id: "p-nade-d", kind: "grenade", x: 34, z: 4 },
+    { id: "p-roof-shield", kind: "shield", x: -16, z: -57.5, y: ONE_STORY_HEIGHT },
+    { id: "p-roof-sniper", kind: "sniper", x: 16, z: -57.5, y: ONE_STORY_HEIGHT },
+    { id: "p-roof-shield-red", kind: "shield", x: 16, z: 57.5, y: ONE_STORY_HEIGHT },
+    { id: "p-roof-sniper-red", kind: "sniper", x: -16, z: 57.5, y: ONE_STORY_HEIGHT },
   ];
 
-  const coreWaypoints: Waypoint[] = [
-    { x: 0, z: -48 },
-    { x: 0, z: -32 },
-    { x: 0, z: -16 },
-    { x: 0, z: 0 },
-    { x: 0, z: 16 },
-    { x: 0, z: 32 },
-    { x: -7, z: 32.4 },
-    { x: 23, z: 32.4 },
-    { x: 8, z: 32.4 },
-    { x: 0, z: 48 },
-    { x: -24, z: -32 },
-    { x: -32, z: -16 },
-    { x: -24, z: 0 },
-    { x: -32, z: 16 },
-    { x: -24, z: 32 },
-    { x: 24, z: -32 },
-    { x: 32, z: -16 },
-    { x: 24, z: 0 },
-    { x: 32, z: 16 },
-    { x: 24, z: 32 },
-    { x: -12, z: -8 },
-    { x: 12, z: 8 },
-  ];
-  const extraWaypoints: Waypoint[] = [
-    { x: 0, z: -40 },
-    { x: 0, z: -24 },
-    { x: 0, z: -8 },
-    { x: 0, z: 8 },
-    { x: 0, z: 24 },
-    { x: 0, z: 40 },
-    { x: -16, z: 0 },
-    { x: 16, z: 0 },
-    { x: -32, z: -32 },
-    { x: -32, z: -8 },
-    { x: -32, z: 0 },
-    { x: -32, z: 32 },
-    { x: 32, z: -32 },
-    { x: 32, z: -8 },
-    { x: 32, z: 0 },
-    { x: 32, z: 32 },
-    { x: -16, z: -32 },
-    { x: -18.8, z: -22.6 },
-    { x: -6.4, z: -34 },
-    { x: -14.5, z: -38.4 },
-    { x: 16, z: -32 },
-    { x: -16, z: 32 },
-    { x: -10.5, z: 24.6 },
-    { x: -10.5, z: 40.2 },
-    { x: 26, z: 24.6 },
-    { x: 26, z: 40.2 },
-    { x: 16, z: 27 },
-    { x: 24, z: -8 },
-    { x: 22, z: 0 },
-    { x: 28, z: 0 },
-    { x: 30, z: 0 },
-    { x: 36, z: 0 },
-    { x: 36, z: -8 },
-    { x: 34, z: -10 },
-    { x: 14, z: -2 },
-    { x: 14, z: -16 },
-    { x: 12, z: -20 },
-    { x: 16, z: -22 },
-    { x: 26, z: -28 },
-    { x: 26, z: -3.2 },
-    { x: 34, z: -8 },
-    { x: -24, z: 3.2 },
-    { x: -28, z: 3.2 },
-    { x: -20, z: 3.2 },
-    { x: -9, z: -28 },
-    { x: -12, z: -27 },
-    { x: -4, z: -28 },
-    { x: 6, z: -28 },
-    { x: -4, z: 26 },
-    { x: -4, z: 39 },
-    { x: 20, z: 26 },
-    { x: 20, z: 39 },
-    { x: -8, z: -32 },
-    { x: 8, z: -32 },
-    { x: -20, z: -4 },
-    { x: -24, z: -6 },
-    { x: -16, z: -4 },
-    { x: 16, z: -28 },
-    { x: 16, z: -32 },
-    { x: 6, z: -36 },
-    { x: 36, z: 8 },
-    { x: 36, z: 16 },
-    { x: 36, z: 24 },
-    { x: -36, z: 8 },
-    { x: -36, z: -8 },
-    { x: 8, z: -20 },
-    { x: -8, z: 20 },
-    { x: 8, z: 16 },
-    { x: -8, z: -16 },
-    { x: -9.4, z: -24.6 },
-    { x: 9.4, z: -24.6 },
-    { x: -9.4, z: 24.6 },
-    { x: 9.4, z: 24.6 },
-    { x: -12.6, z: 13.5 },
-    { x: -12.6, z: 2.5 },
-    { x: -23.5, z: 13.5 },
-    { x: -23.5, z: 2.4 },
-    { x: -15.4, z: 2.2 },
-    { x: -20.6, z: 2.2 },
-    { x: 12.6, z: -13.5 },
-    { x: 12.6, z: -2.5 },
-    { x: 23.5, z: -13.5 },
-    { x: 23.5, z: -2.4 },
-    { x: 15.4, z: -2.2 },
-    { x: 20.6, z: -2.2 },
-    { x: -16.4, z: 13.6 },
-    { x: 16.4, z: -13.6 },
-    { x: -12.8, z: 6.3 },
-    { x: -12.4, z: 3.4 },
-    { x: -12.4, z: 12.8 },
-    { x: -18.0, z: 13.4 },
-    { x: -18.0, z: 2.6 },
-    { x: -22.6, z: 6.4 },
-    { x: -16.8, z: 1.2 },
-    { x: -16.2, z: 14.2 },
-    { x: 22.8, z: -11.1 },
-    { x: 20.4, z: -11.4 },
-    { x: 24.8, z: -6.6 },
-    { x: -24.2, z: -8.8 },
-    { x: -30.8, z: -8.6 },
-    { x: -24.4, z: -14.6 },
-    { x: -30.6, z: -14.4 },
-    { x: -26.2, z: -6.2 },
-    { x: -31.2, z: -11.6 },
-    { x: 3.8, z: 22.4 },
-    { x: 30.6, z: 11.6 },
-    { x: 33.6, z: 8.4 },
-    { x: 30.6, z: 5.2 },
-    { x: 27.6, z: 6.4 },
-    { x: 27.8, z: 11.2 },
-    { x: -15.9, z: 9.6 },
-    { x: -10.2, z: 6.0 },
-    { x: -13.2, z: 2.4 },
-    { x: -13.2, z: 10.2 },
-    { x: -9.6, z: 10.0 },
-    { x: -16.8, z: 10.2 },
-    { x: -9.4, z: 8.8 },
-    { x: -24.6, z: -17.6 },
-    { x: -24.8, z: -20.4 },
-    { x: -27.8, z: -16.2 },
-    { x: 6.2, z: -22.4 },
-    { x: 8.6, z: -20.6 },
-    { x: 3.2, z: -20.8 },
-    { x: 16.8, z: -5.6 },
-    { x: 13.2, z: -9.4 },
-    { x: 13.2, z: -1.8 },
-    { x: -20.6, z: 32.4 },
-    { x: 29.6, z: 12.4 },
-    { x: 31.8, z: 8.2 },
-    ...street.gaps,
-  ];
+  // Street waypoints: every street centerline plus a lane on each side (+/-5) every 8 units,
+  // then the 8 unit city grid. waypointOpen() drops anything inside a building, prop or fort wall.
+  const coreWaypoints: Waypoint[] = [];
+  for (const line of STREET_LINES) {
+    for (let t = -56; t <= 56; t += 8) {
+      for (const lane of [-5, 0, 5]) {
+        coreWaypoints.push({ x: line + lane, z: t });
+        coreWaypoints.push({ x: t, z: line + lane });
+      }
+    }
+  }
+  const extraWaypoints: Waypoint[] = [...street.gaps];
   for (let x = -56; x <= 56; x += 8) {
     for (let z = -56; z <= 56; z += 8) extraWaypoints.push({ x, z });
   }
+  // Sidewalk points in front of every large-building door and ladder.
+  for (const door of doors) extraWaypoints.push({ x: door.x + door.nx * 1.8, z: door.z + door.nz * 1.8 });
+  for (const ladder of ladders) extraWaypoints.push({ x: ladder.x + ladder.nx * 1.6, z: ladder.z + ladder.nz * 1.6 });
   const waypoints = [...coreWaypoints, ...extraWaypoints, ...fortBuild.waypoints].filter((wp) => waypointOpen(wp, colliders, shells));
 
   return {
@@ -483,6 +354,8 @@ export function buildCity(): CityMap {
     turrets: fortBuild.turrets,
     doors,
     shells,
+    mortars: fortBuild.mortars,
+    roads: ROADS,
     groundHeight,
     half,
   };

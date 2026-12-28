@@ -3,7 +3,23 @@ import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
 import { PICKUP_LABEL, WEAPONS } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
-import { buildCity, ONE_STORY_HEIGHT, OVERPASS_Z0, OVERPASS_Z1, type CityMap } from "./map";
+import { buildCity, ONE_STORY_HEIGHT, type CityMap } from "./map";
+import {
+  MORTAR_BLAST_DAMAGE,
+  MORTAR_BLAST_RADIUS,
+  MORTAR_RELOAD_AFTER_IMPACT,
+  MORTAR_USE_RANGE,
+  MortarOverlay,
+  clampToRange,
+  makeMortarTube,
+  mortarFlightTime,
+  mortarMaxRange,
+  muzzleOf,
+  shellPeak,
+  shellPosition,
+  type MortarState,
+  type OverlayUnit,
+} from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
 import { makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
@@ -432,6 +448,10 @@ export class Game {
   private tracers: Tracer[] = [];
   private turrets: TurretState[] = [];
   private mannedTurret: TurretState | null = null;
+  /** Player-manned HQ mortar pits. Only the player ever mans one; bots and AI commanders never touch them. */
+  private mortars: MortarState[] = [];
+  private mannedMortar: MortarState | null = null;
+  private mortarOverlay = new MortarOverlay();
   private cars: CarState[] = [];
   private tanks: TankState[] = [];
   private grenadesLive: GrenadeState[] = [];
@@ -658,6 +678,7 @@ export class Game {
         pitch: t.model.head.rotation.x,
       })),
       mannedTurret: this.mannedTurret?.id ?? null,
+      mortars: this.mortarSnapshot(),
       grenades: this.grenadeCount,
       grenadeRadius: 0.19,
       liveGrenades: this.grenadesLive.map((nade) => ({
@@ -839,6 +860,7 @@ export class Game {
 
   teleport(x: number, z: number, y?: number): void {
     this.exitTurret();
+    this.exitMortar();
     this.ladder = null;
     this.mantle = null;
     this.vy = 0;
@@ -896,7 +918,7 @@ export class Game {
   }
 
   throwGrenade(): void {
-    if (!this.player?.alive || this.grenadeCount <= 0 || this.mannedTurret) return;
+    if (!this.player?.alive || this.grenadeCount <= 0 || this.mannedTurret || this.mannedMortar) return;
     this.grenadeCount -= 1;
     const dir = new THREE.Vector3();
     this.camera.getWorldDirection(dir);
@@ -1006,6 +1028,13 @@ export class Game {
     for (const tank of this.tanks) this.scene.remove(tank.mesh);
     for (const nade of this.grenadesLive) this.scene.remove(nade.mesh);
     for (const blast of this.blasts) this.scene.remove(blast.fire, blast.core, blast.smoke);
+    for (const mortar of this.mortars) {
+      this.scene.remove(mortar.tube);
+      if (mortar.shell) this.scene.remove(mortar.shell.mesh);
+    }
+    this.mortars = [];
+    this.mannedMortar = null;
+    this.mortarOverlay.close();
     this.bots = [];
     this.bases = [];
     this.pickups = [];
@@ -1262,6 +1291,29 @@ export class Game {
       });
     }
 
+    for (const anchor of this.city.mortars) {
+      const tube = makeMortarTube();
+      tube.position.set(anchor.x, anchor.y, anchor.z);
+      tube.rotation.y = anchor.faction === "blue" ? 0 : Math.PI;
+      this.scene.add(tube);
+      const home = anchor.faction === "blue" ? 1 : -1;
+      this.mortars.push({
+        id: anchor.id,
+        baseId: anchor.baseId,
+        faction: anchor.faction,
+        x: anchor.x,
+        y: anchor.y,
+        z: anchor.z,
+        tube,
+        phase: "ready",
+        reload: 0,
+        aimX: anchor.x,
+        aimZ: anchor.z + home * 30,
+        shell: null,
+        shots: 0,
+      });
+    }
+
     this.refreshLocks();
     this.log("clock", "Match clock started at 10:00.");
     this.lockState = {
@@ -1476,6 +1528,9 @@ export class Game {
     $("btn-action").addEventListener("pointercancel", releaseAction);
     $("btn-action").addEventListener("pointerleave", releaseAction);
     $("btn-view").addEventListener("click", () => this.toggleView());
+    this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
+    this.mortarOverlay.onFire = () => this.fireMortar();
+    this.mortarOverlay.onExit = () => this.exitMortar();
   }
 
   private onStick(e: PointerEvent, down: boolean): void {
@@ -1638,6 +1693,7 @@ export class Game {
     this.updateTurrets(dt);
     this.updateCars(dt);
     this.updateGrenades(dt);
+    this.updateMortars(dt);
     this.updateBlasts(dt);
     this.updatePickups(dt);
     updateDoors(this.city.doors, dt);
@@ -1658,9 +1714,25 @@ export class Game {
 
   private updatePlayer(dt: number): void {
     if (!this.player.alive) {
+      this.exitMortar();
       this.playerRespawn -= dt;
       if (!this.spectator()) this.keepSpawnChoice();
       if (this.playerRespawn <= 0) this.respawnPlayer();
+      return;
+    }
+    if (this.mannedMortar) {
+      // The player stands at the pit and works the map overlay; movement and weapons are locked out.
+      this.actionHeld = false;
+      this.jumpQueued = false;
+      this.player.yaw = this.yaw;
+      if (this.time - this.lastHurt > 3.2 && this.player.hp < this.player.maxHp) {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + 7 * dt);
+      }
+      this.tryPickup();
+      if (this.actionQueued) {
+        this.actionQueued = false;
+        this.exitMortar();
+      }
       return;
     }
     if (this.aim.active) {
@@ -3246,39 +3318,8 @@ export class Game {
     return false;
   }
 
-  private overpassDetour(x: number, z: number, gx: number, gz: number): { x: number; z: number } | null {
-    if (this.city.groundHeight(x, z) > 1.2) return null;
-    const inBand = (zz: number) => zz > OVERPASS_Z0 - 0.6 && zz < OVERPASS_Z1 + 0.6;
-    const crosses = (z < OVERPASS_Z0 - 0.6 && gz > OVERPASS_Z1 + 0.6) || (z > OVERPASS_Z1 + 0.6 && gz < OVERPASS_Z0 - 0.6) || (inBand(z) && !inBand(gz)) || (inBand(gz) && Math.abs(gx) < 22);
-    if (!crosses) return null;
-    const endX = x < 8 ? -10.5 : 26;
-    const southZ = 24.6;
-    const northZ = 40.2;
-    const exitZ = gz >= 32.4 ? northZ : southZ;
-    if (Math.abs(x - endX) > 1.8) return { x: endX, z: z >= 32.4 ? northZ : southZ };
-    if (Math.abs(z - exitZ) > 1.5) return { x: endX, z: exitZ };
-    return null;
-  }
-
   private elevated(x: number, z: number): boolean {
     return this.city.groundHeight(x, z) > 1.2;
-  }
-
-  private rampChoice(x: number, z: number, gx: number, gz: number): "west" | "east" {
-    const exitZ = gz >= 32.4 ? 40.2 : 24.6;
-    const west = Math.hypot(-9 - x, 32.4 - z) + Math.hypot(gx + 9, gz - exitZ) + Math.abs(exitZ - 32.4);
-    const east = Math.hypot(25 - x, 32.4 - z) + Math.hypot(gx - 25, gz - exitZ) + Math.abs(exitZ - 32.4);
-    return west <= east ? "west" : "east";
-  }
-
-  private rampSteps(side: "west" | "east", towardZ: number, leaving: boolean): Array<{ x: number; z: number }> {
-    const streetX = side === "west" ? -9 : 25;
-    const rampX = side === "west" ? -5 : 21;
-    const exitZ = towardZ >= 32.4 ? 40.2 : 24.6;
-    const street = { x: streetX, z: exitZ };
-    const foot = { x: streetX, z: 32.4 };
-    const ramp = { x: rampX, z: 32.4 };
-    return leaving ? [ramp, foot, street] : [street, foot, ramp];
   }
 
   private towerAt(x: number, z: number, y: number): FortAnchor["corners"][number] | null {
@@ -3469,21 +3510,6 @@ export class Game {
     if (here && here !== dest) {
       const gate = this.pickGate(here, actor.x, actor.z, gx, gz, true, eye, hereHigh, actor.id);
       steps.push({ x: gate.ix, z: gate.iz }, { x: gate.x, z: gate.z }, { x: gate.ox, z: gate.oz });
-    }
-    const goalHigh = this.elevated(gx, gz) || dest?.baseId === "overpass";
-    if (goalHigh && !hereHigh) {
-      const ramp = this.rampSteps(this.rampChoice(actor.x, actor.z, gx, gz), actor.z, false);
-      this.appendRoute(steps, ramp[0].x, ramp[0].z, 0.95);
-      steps.push(...ramp);
-    } else if (hereHigh && !goalHigh) {
-      const ramp = this.rampSteps(this.rampChoice(actor.x, actor.z, gx, gz), gz, true);
-      this.appendRoute(steps, ramp[0].x, ramp[0].z, eye);
-      steps.push(...ramp);
-    } else if (!hereHigh) {
-      const detour = this.overpassDetour(actor.x, actor.z, gx, gz);
-      if (detour) {
-        this.appendRoute(steps, detour.x, detour.z, 0.95);
-      }
     }
     const cursor = steps[steps.length - 1] ?? { x: actor.x, z: actor.z };
     if (dest && here !== dest) {
@@ -4211,6 +4237,164 @@ export class Game {
     else if (!turret.manned) turret.model.head.rotation.x = 0;
   }
 
+  // ---- Manned mortar pits (player only; no bot or AI-commander code path references `mortars`) ----
+
+  private mortarRange(): number {
+    return mortarMaxRange(this.city.half);
+  }
+
+  private nearbyMortar(): MortarState | null {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return null;
+    for (const pit of this.mortars) {
+      if (pit.faction !== this.player.faction) continue;
+      const base = this.bases.find((b) => b.def.id === pit.baseId);
+      if (!base || base.owner !== pit.faction) continue;
+      if (Math.hypot(pit.x - this.player.x, pit.z - this.player.z) > MORTAR_USE_RANGE) continue;
+      if (Math.abs(this.player.y - pit.y) > 1.2) continue;
+      if (!this.facingPoint(pit.x, pit.z)) continue;
+      return pit;
+    }
+    return null;
+  }
+
+  private enterMortar(pit: MortarState): void {
+    if (this.mannedMortar || !this.player.alive) return;
+    this.mannedMortar = pit;
+    this.ladder = null;
+    this.mantle = null;
+    this.mouseDown = false;
+    this.fireHeld = false;
+    this.stick = { x: 0, y: 0, active: false, id: -1 };
+    const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
+    pit.aimX = aim.x;
+    pit.aimZ = aim.z;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.mortarOverlay.open({ x: pit.x, z: pit.z }, this.mortarRange(), this.city.half);
+    this.announce("Manning mortar");
+  }
+
+  private exitMortar(): void {
+    if (!this.mannedMortar) return;
+    this.mannedMortar = null;
+    this.mortarOverlay.close();
+  }
+
+  private aimMortar(x: number, z: number): void {
+    const pit = this.mannedMortar;
+    if (!pit) return;
+    const aim = clampToRange(pit.x, pit.z, x, z, this.mortarRange());
+    pit.aimX = aim.x;
+    pit.aimZ = aim.z;
+  }
+
+  private fireMortar(): void {
+    const pit = this.mannedMortar;
+    if (!pit || pit.phase !== "ready" || !this.player.alive) return;
+    const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const yaw = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const muzzle = muzzleOf(pit, yaw);
+    const mesh = makeGrenadeMesh();
+    mesh.position.set(muzzle.x, muzzle.y, muzzle.z);
+    this.scene.add(mesh);
+    pit.tube.rotation.y = yaw;
+    pit.shell = {
+      mesh,
+      sx: muzzle.x,
+      sy: muzzle.y,
+      sz: muzzle.z,
+      tx: pit.aimX,
+      tz: pit.aimZ,
+      t: 0,
+      duration: mortarFlightTime(dist, this.mortarRange()),
+      peak: shellPeak(dist),
+    };
+    pit.phase = "flight";
+    pit.shots += 1;
+    this.audio.gun("rocket");
+    this.log("mortar", `${pit.id} fired at ${pit.aimX.toFixed(1)},${pit.aimZ.toFixed(1)} (${pit.shell.duration.toFixed(1)}s flight).`);
+  }
+
+  private updateMortars(dt: number): void {
+    const point = { x: 0, y: 0, z: 0 };
+    for (const pit of this.mortars) {
+      if (pit.phase === "flight" && pit.shell) {
+        const shell = pit.shell;
+        shell.t += dt;
+        shellPosition(shell, point);
+        shell.mesh.position.set(point.x, point.y, point.z);
+        shell.mesh.rotation.x += dt * 6;
+        shell.mesh.rotation.z += dt * 4;
+        if (shell.t >= shell.duration) {
+          this.scene.remove(shell.mesh);
+          pit.shell = null;
+          // Same blast as a small propane tank: radius, damage, and chain reactions into cars and tanks.
+          this.blastAt(shell.tx, 0.48, shell.tz, MORTAR_BLAST_RADIUS, MORTAR_BLAST_DAMAGE, true, pit.faction, "propane", this.player?.id ?? 0);
+          pit.phase = "reloading";
+          pit.reload = MORTAR_RELOAD_AFTER_IMPACT;
+        }
+      } else if (pit.phase === "reloading") {
+        pit.reload -= dt;
+        if (pit.reload <= 0) {
+          pit.reload = 0;
+          pit.phase = "ready";
+        }
+      }
+      if (pit === this.mannedMortar && pit.phase === "ready") pit.tube.rotation.y = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
+    }
+    const pit = this.mannedMortar;
+    if (!pit) return;
+    const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
+    const flight = pit.shell ? pit.shell.duration : mortarFlightTime(dist, this.mortarRange());
+    const eta = pit.shell ? Math.max(0, pit.shell.duration - pit.shell.t) : 0;
+    this.mortarOverlay.setStatus(pit.phase, pit.reload, dist, flight, eta);
+    const shellPos = pit.shell ? (shellPosition(pit.shell, point), { x: point.x, z: point.z }) : null;
+    const units: OverlayUnit[] = [];
+    for (const bot of this.bots) if (bot.alive) units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    for (const unit of this.commanders()) {
+      if (unit.alive) units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+    }
+    const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
+    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases);
+  }
+
+  mortarSnapshot(): unknown[] {
+    return this.mortars.map((m) => ({
+      id: m.id,
+      baseId: m.baseId,
+      faction: m.faction,
+      x: m.x,
+      z: m.z,
+      phase: m.phase,
+      reload: m.reload,
+      aimX: m.aimX,
+      aimZ: m.aimZ,
+      shots: m.shots,
+      flight: m.shell ? { t: m.shell.t, duration: m.shell.duration } : null,
+      manned: m === this.mannedMortar,
+      maxRange: this.mortarRange(),
+    }));
+  }
+
+  /** Test hooks. */
+  useMortar(): boolean {
+    const pit = this.nearbyMortar();
+    if (!pit) return false;
+    this.enterMortar(pit);
+    return true;
+  }
+
+  aimMortarAt(x: number, z: number): void {
+    this.aimMortar(x, z);
+  }
+
+  fireMortarNow(): void {
+    this.fireMortar();
+  }
+
+  leaveMortar(): void {
+    this.exitMortar();
+  }
+
   private nearbyTurret(): TurretState | null {
     let best: TurretState | null = null;
     let bestD = 2.7;
@@ -4802,6 +4986,10 @@ export class Game {
 
   private refreshAction(near: PickupState | null): void {
     this.actionLabel = "";
+    if (this.mannedMortar) {
+      this.actionLabel = "EXIT MORTAR";
+      return;
+    }
     if (this.mannedTurret) {
       this.actionLabel = "EXIT TURRET";
       return;
@@ -4810,6 +4998,10 @@ export class Game {
     const turret = this.nearbyTurret();
     if (turret && this.facingPoint(turret.x, turret.z)) {
       this.actionLabel = "MAN TURRET";
+      return;
+    }
+    if (this.nearbyMortar()) {
+      this.actionLabel = "USE MORTAR";
       return;
     }
     const ladder = this.nearbyLadder();
@@ -4899,6 +5091,15 @@ export class Game {
   }
 
   private performAction(): void {
+    if (this.actionLabel === "EXIT MORTAR") {
+      this.exitMortar();
+      return;
+    }
+    if (this.actionLabel === "USE MORTAR") {
+      const pit = this.nearbyMortar();
+      if (pit) this.enterMortar(pit);
+      return;
+    }
     if (this.mannedTurret || this.actionLabel === "EXIT TURRET") {
       this.exitTurret();
       return;
@@ -4956,7 +5157,9 @@ export class Game {
     }
     this.refreshAction(near);
     const prompt = $("prompt");
-    if (this.mannedTurret) {
+    if (this.mannedMortar) {
+      prompt.classList.add("hidden");
+    } else if (this.mannedTurret) {
       prompt.classList.remove("hidden");
       prompt.textContent = "EXIT TURRET";
     } else if (this.ladder) {
@@ -5731,7 +5934,7 @@ export class Game {
       aim.y += 0.15;
       this.camera.lookAt(aim);
     }
-    this.viewmodel.visible = this.firstPerson && this.player.alive && !this.mannedTurret && !this.overhead && !this.killCam;
+    this.viewmodel.visible = this.firstPerson && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && this.viewFlash > 0;
     if (!replaying) this.player.model.root.visible = this.player.alive && !this.firstPerson;

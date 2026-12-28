@@ -77,7 +77,7 @@
             <li>Commanders redeploy after 10 seconds at any base their team still holds, including a contested base. If that base falls before you spawn, you return to headquarters or another friendly base.</li>
             <li>Matches last 10 minutes. Taking the enemy headquarters wins immediately. If the clock runs out, the higher score wins: 500 per base held at the end, 100 per capture, 50 per commander kill, and −20 per commander death. Soldier and bot kills award 0 points.</li>
             <li>Each base is a mini-fort with sandbag cover, wide gates, and four corner machine-gun turrets. Climb the stairs onto a tower to reach a turret. A turret never aims or fires unless a commander or soldier is manning it. Face an unoccupied turret and use Action to man it, then aim and fire it like a weapon. Action again exits. Bots and AI commanders man free corner turrets while defending or holding a fort. Shoot a turret to disable it for a short repair.</li>
-            <li>Search alleys, alcoves, and the overpass for shotguns, rockets, LMGs, snipers, shields, medkits, and grenade crates.</li>
+            <li>Search street lanes, sidewalks, and rooftops for shotguns, rockets, LMGs, snipers, shields, medkits, and grenade crates.</li>
             <li>Throw grenades with G, or the Grenade button above the left stick. Cars and propane tanks explode when shot or blasted, and nearby tanks or cars can chain-react.</li>
             <li>Every base fort has a Resupply crate and a Medic cabinet. Face a friendly Resupply station and use Action to refill reserve ammo and grenades, up to 3 grenades. Face a friendly Medic station while hurt and hold Action, or hold E, to heal slowly. Healing stops if you release, look away, step out of range, or reach full health.</li>
             <li>You, bots, and commanders start with 1 grenade and can carry 3. Assault rifles start with 150 reserve rounds and hold 300. Shotguns start with 50 and hold 100. The service pistol starts with 30 and holds 100.</li>
@@ -159,6 +159,17 @@
           <button id="btn-view" class="touch-btn view-toggle" type="button">3RD</button>
         </div>
         <button id="btn-action" class="action-btn hidden" type="button">CLIMB</button>
+
+        <div id="mortar-ui" class="mortar-ui hidden">
+          <canvas id="mortar-map" width="720" height="720" aria-label="Mortar targeting map"></canvas>
+          <div class="mortar-panel">
+            <strong class="mortar-title">MORTAR</strong>
+            <span id="mortar-status" class="mortar-status" data-phase="ready">READY</span>
+            <span id="mortar-info" class="mortar-info"></span>
+            <button id="mortar-fire" class="mortar-btn fire" type="button">FIRE</button>
+            <button id="mortar-exit" class="mortar-btn" type="button">EXIT</button>
+          </div>
+        </div>
 
         <div id="duel-banner" class="duel-banner hidden">AI DUEL · BLUE COMMANDER VS RED COMMANDER · NO BOTS</div>
         <div id="desktop-hint" class="desktop-hint">WASD move · Mouse look · Click fire · R reload · G grenade · Shift sprint · Space jump · E action · C crouch · V camera</div>
