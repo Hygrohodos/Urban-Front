@@ -1,0 +1,35 @@
+name: Deploy Urban Front PWA to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production PWA
+        run: npm run build
+
+      - name: Deploy dist to public Pages repo
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          personal_token: ${{ secrets.PAGES_DEPLOY_TOKEN }}
+          external_repository: Hygrohodos/urban-front-play
+          publish_branch: main
+          publish_dir: ./dist
+          enable_jekyll: false
+          commit_message: "Deploy Urban Front PWA build"
