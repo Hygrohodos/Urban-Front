@@ -451,8 +451,8 @@ export class Game {
   private keys = new Set<string>();
   private mouseDown = false;
   private fireHeld = false;
-  private stick = { x: 0, y: 0, active: false, id: -1 };
-  private aim = { x: 0, y: 0, active: false, id: -1 };
+  private stick = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
+  private aim = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
   private actionQueued = false;
   private actionLabel = "";
   private actionHeld = false;
@@ -1739,6 +1739,7 @@ export class Game {
     st.active = true;
     st.id = t.identifier;
     this.audio.unlock();
+    this.floatJoy(kind, t.clientX, t.clientY);
     this.moveJoy(kind, t.clientX, t.clientY);
   }
 
@@ -1751,14 +1752,33 @@ export class Game {
     st.active = true;
     st.id = -2;
     this.audio.unlock();
+    this.floatJoy(kind, e.clientX, e.clientY);
     this.moveJoy(kind, e.clientX, e.clientY);
   }
 
-  /** Offset from the base centre, clamped to radius 1; the finger may be anywhere on screen. */
+  /** Re-centre the joystick ring under the touch-down point (kept inside the screen). */
+  private floatJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
+    const st = kind === "stick" ? this.stick : this.aim;
+    const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
+    baseEl.style.transition = "none";
+    baseEl.style.transform = "translate(0, 0)";
+    const rest = baseEl.getBoundingClientRect();
+    const r = rest.width / 2;
+    const pad = 6;
+    const cx = Math.max(r + pad, Math.min(window.innerWidth - r - pad, clientX));
+    const cy = Math.max(r + pad, Math.min(window.innerHeight - r - pad, clientY));
+    st.cx = cx;
+    st.cy = cy;
+    baseEl.style.transform = `translate(${cx - (rest.left + r)}px, ${cy - (rest.top + r)}px)`;
+    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transition = "none";
+  }
+
+  /** Offset from the dynamic centre, clamped to radius 1; the finger may be anywhere on screen. */
   private moveJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
-    const base = $(kind === "stick" ? "stick-base" : "aim-base").getBoundingClientRect();
-    let dx = (clientX - (base.left + base.width / 2)) / (base.width / 2);
-    let dy = (clientY - (base.top + base.height / 2)) / (base.height / 2);
+    const st0 = kind === "stick" ? this.stick : this.aim;
+    const radius = $(kind === "stick" ? "stick-base" : "aim-base").offsetWidth / 2 || 56;
+    let dx = (clientX - st0.cx) / radius;
+    let dy = (clientY - st0.cy) / radius;
     const len = Math.hypot(dx, dy) || 1;
     if (len > 1) {
       dx /= len;
@@ -1771,10 +1791,15 @@ export class Game {
   }
 
   private endJoy(kind: "stick" | "aim"): void {
-    const reset = { x: 0, y: 0, active: false, id: -1 };
+    const reset = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
     if (kind === "stick") this.stick = reset;
     else this.aim = reset;
-    $(kind === "stick" ? "stick-knob" : "aim-knob").style.transform = "translate(0, 0)";
+    const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
+    baseEl.style.transition = "transform 0.15s ease-out";
+    baseEl.style.transform = "translate(0, 0)";
+    const knob = $(kind === "stick" ? "stick-knob" : "aim-knob");
+    knob.style.transition = "transform 0.12s ease-out";
+    knob.style.transform = "translate(0, 0)";
   }
 
   useAction(): void {
@@ -1964,7 +1989,7 @@ export class Game {
       iz /= len;
     } else if (!keyed && len > 0.001) {
       const mag = Math.min(1, len);
-      const curved = mag < 0.09 ? 0 : (mag - 0.09) / 0.91;
+      const curved = mag < 0.08 ? 0 : (mag - 0.08) / 0.92;
       ix = (ix / len) * curved;
       iz = (iz / len) * curved;
     }
@@ -5061,7 +5086,7 @@ export class Game {
     this.mantle = null;
     this.mouseDown = false;
     this.fireHeld = false;
-    this.stick = { x: 0, y: 0, active: false, id: -1 };
+    this.endJoy("stick");
     const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
     pit.aimX = aim.x;
     pit.aimZ = aim.z;
