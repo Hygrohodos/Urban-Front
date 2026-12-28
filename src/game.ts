@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
-import { PICKUP_LABEL, WEAPONS } from "./data";
+import { DIFFICULTY, PICKUP_LABEL, WEAPONS } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
 import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
 import { buildMap } from "./maps";
@@ -27,7 +27,7 @@ import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
 import { makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
-import type { Faction, SaveData, WeaponId } from "./types";
+import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
 export interface MatchStats {
   captures: number;
@@ -46,6 +46,8 @@ export interface GameOptions {
   revives?: boolean;
   map?: MapId;
   night?: boolean;
+  /** Enemy (Red) AI difficulty; defaults to normal. Ignored in spectator modes. */
+  difficulty?: Difficulty;
 }
 
 export interface TeamScore {
@@ -462,6 +464,8 @@ export class Game {
   })();
   private stick = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
   private aim = { x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 };
+  /** Finger resting on the FIRE button; dx/dy are pixels dragged since the last frame. */
+  private fireDrag = { id: -1, lastX: 0, lastY: 0, dx: 0, dy: 0 };
   private actionQueued = false;
   private actionLabel = "";
   private actionHeld = false;
@@ -594,6 +598,10 @@ export class Game {
   private uavUntil = 0;
   private mapId: MapId = "residential";
   private night = false;
+  private difficulty: Difficulty = "normal";
+  /** Per-actor shot gate for AI reaction time, and consecutive stuck counts. */
+  private reactGate = new Map<number, { last: number; until: number }>();
+  private stuckStreak = new Map<number, number>();
   private lampRig: LampRig | null = null;
   private flashLight: THREE.PointLight | null = null;
   private flashLife = 0;
@@ -631,6 +639,7 @@ export class Game {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.mapId = options.map ?? "residential";
     this.night = options.night === true;
+    this.difficulty = options.difficulty ?? "normal";
     const tod = timeOfDay(this.night);
     this.scene.background = new THREE.Color(tod.background);
     this.scene.fog = new THREE.Fog(tod.fog, tod.fogNear, tod.fogFar);
@@ -1267,6 +1276,8 @@ export class Game {
     this.stuckSample.clear();
     this.progress.clear();
     this.stuckAnchor.clear();
+    this.stuckStreak.clear();
+    this.reactGate.clear();
     this.gatePick.clear();
     this.duel = { blue: this.emptyTelemetry(), red: this.emptyTelemetry() };
     this.contestLogged = new Set();
@@ -1729,19 +1740,53 @@ export class Game {
       if (this.aim.id === -2) this.endJoy("aim");
     });
 
-    const hold = (id: string, on: (v: boolean) => void) => {
-      const el = $(id);
-      el.addEventListener("pointerdown", (e) => {
+    // FIRE is draggable: a touch fires while held, and sliding that same finger turns the camera (Touch.identifier
+    // tracked, so it stays independent of the move stick and the other buttons). Mouse keeps plain press-and-hold.
+    const fireBtn = $("btn-fire");
+    fireBtn.addEventListener(
+      "touchstart",
+      (e) => {
         e.preventDefault();
+        const t = e.changedTouches[0];
+        if (!t || this.fireDrag.id >= 0) return;
         this.audio.unlock();
-        on(true);
-      });
-      el.addEventListener("pointerup", () => on(false));
-      el.addEventListener("pointercancel", () => on(false));
-      el.addEventListener("pointerleave", () => on(false));
+        this.fireDrag = { id: t.identifier, lastX: t.clientX, lastY: t.clientY, dx: 0, dy: 0 };
+        this.fireHeld = true;
+        fireBtn.classList.add("held");
+      },
+      { passive: false },
+    );
+    const fireTrack = (end: boolean) => (e: TouchEvent) => {
+      if (this.fireDrag.id < 0) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== this.fireDrag.id) continue;
+        e.preventDefault();
+        if (end) {
+          this.fireDrag = { id: -1, lastX: 0, lastY: 0, dx: 0, dy: 0 };
+          this.fireHeld = false;
+          fireBtn.classList.remove("held");
+        } else {
+          this.fireDrag.dx += t.clientX - this.fireDrag.lastX;
+          this.fireDrag.dy += t.clientY - this.fireDrag.lastY;
+          this.fireDrag.lastX = t.clientX;
+          this.fireDrag.lastY = t.clientY;
+        }
+      }
     };
-    hold("btn-fire", (v) => {
-      this.fireHeld = v;
+    window.addEventListener("touchmove", fireTrack(false), { passive: false });
+    window.addEventListener("touchend", fireTrack(true), { passive: false });
+    window.addEventListener("touchcancel", fireTrack(true), { passive: false });
+    fireBtn.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
+      e.preventDefault();
+      this.audio.unlock();
+      this.fireHeld = true;
+    });
+    fireBtn.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "mouse") this.fireHeld = false;
+    });
+    fireBtn.addEventListener("pointerleave", (e) => {
+      if (e.pointerType === "mouse") this.fireHeld = false;
     });
     $("btn-grenade").addEventListener("pointerdown", (e) => {
       e.preventDefault();
@@ -2037,6 +2082,15 @@ export class Game {
       }
       return;
     }
+    if (this.fireDrag.id >= 0 && (this.fireDrag.dx || this.fireDrag.dy)) {
+      // Drag-aim from the FIRE finger: pixel deltas, scaled down while zoomed.
+      const k = 0.0042 * this.zoomScale();
+      this.yaw -= this.fireDrag.dx * k;
+      this.pitch -= this.fireDrag.dy * k;
+      this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
+      this.fireDrag.dx = 0;
+      this.fireDrag.dy = 0;
+    }
     if (this.aim.active) {
       const assist = this.touchMode ? this.aimAssist() : null;
       const slow = (assist ? 1 - 0.55 * assist.weight : 1) * this.zoomScale();
@@ -2120,6 +2174,15 @@ export class Game {
     const state = typeof weapon === "string" ? null : weapon;
     if (actor.cooldown > 0 || actor.reload > 0) return;
     if (!fromPlayer && !this.shotIsClear(actor)) return;
+    const dp = fromPlayer ? DIFFICULTY.normal : this.diffFor(actor);
+    if (!fromPlayer && dp.reaction > 0) {
+      // Reaction time: a pause before the first shot after the AI has not been shooting for a moment.
+      const gate = this.reactGate.get(actor.id) ?? { last: -99, until: 0 };
+      if (this.time - gate.last > 0.9) gate.until = this.time + dp.reaction * (0.5 + Math.random() * 0.5);
+      gate.last = this.time;
+      this.reactGate.set(actor.id, gate);
+      if (this.time < gate.until) return;
+    }
     if (state && state.mag <= 0) {
       if (fromPlayer) this.reload();
       return;
@@ -2130,7 +2193,7 @@ export class Game {
       return;
     }
     if (actor.crouch || actor.combat === "peek" || actor.combat === "hold") this.coverShots += 1;
-    actor.cooldown = fromPlayer ? 60 / def.rpm : Math.max(0.32, 60 / def.rpm);
+    actor.cooldown = fromPlayer ? 60 / def.rpm : Math.max(0.32, 60 / def.rpm) * dp.fireDelay;
     if (state) state.mag -= 1;
     else actor.mag -= 1;
     actor.shotsFired += 1;
@@ -2143,7 +2206,7 @@ export class Game {
 
     const origin = this.muzzle(actor, fromPlayer);
     const tight = fromPlayer ? 1 - 0.55 * this.adsT : 1;
-    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : def.spread + (actor.kind === "bot" ? 0.07 : 0.03));
+    const dir = this.aimDir(actor, fromPlayer, fromPlayer ? def.spread * tight : (def.spread + (actor.kind === "bot" ? 0.07 : 0.03)) * dp.spread);
     if (def.projectile) {
       this.spawnRocket(origin, dir, actor.faction, fromPlayer, actor.id);
       return;
@@ -2153,6 +2216,12 @@ export class Game {
       const dmg = fromPlayer ? def.damage : def.damage * (actor.kind === "commander" ? 0.62 : 0.38);
       this.hitscan(actor, origin, shot, dmg, def.range, fromPlayer);
     }
+  }
+
+  /** Difficulty tuning for an AI actor: only the enemy (Red) side scales, and never in spectator modes. */
+  private diffFor(actor: Actor): DifficultyParams {
+    if (actor.faction !== "red" || this.spectator()) return DIFFICULTY.normal;
+    return DIFFICULTY[this.difficulty];
   }
 
   private muzzle(actor: Actor, fromPlayer: boolean): THREE.Vector3 {
@@ -3343,7 +3412,7 @@ export class Game {
       return false;
     }
     if (actor.threatId !== threat.id || !actor.combat) {
-      const cover = this.pickCover(actor, threat);
+      const cover = Math.random() < this.diffFor(actor).coverChance ? this.pickCover(actor, threat) : null;
       actor.threatId = threat.id;
       if (cover) {
         actor.coverX = cover.x;
@@ -3479,7 +3548,9 @@ export class Game {
     if (!actor.alive || actor.turretId || actor.nades <= 0) return false;
     if (this.time < actor.nadeReadyAt || this.time < this.teamNadeReady[actor.faction]) return false;
     if (actor.nadeThink > 0) return false;
-    actor.nadeThink = 0.38 + Math.random() * 0.22;
+    const dp = this.diffFor(actor);
+    actor.nadeThink = (0.38 + Math.random() * 0.22) * dp.nadeInterval;
+    if (dp.nadeChance < 1 && Math.random() > dp.nadeChance) return false;
     const target = this.pickNadeTarget(actor);
     if (!target) return false;
     const lob = this.solveNadeLob(actor, target.x, target.z);
@@ -4159,21 +4230,55 @@ export class Game {
 
   private unstickBot(bot: Actor): void {
     if (this.aiFrozen) return;
-    if (bot.turretId || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
+    if (bot.turretId || this.aiTravel.busy(bot.id) || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
       this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+      this.stuckStreak.delete(bot.id);
       return;
     }
     const mark = this.stuckAnchor.get(bot.id);
     if (!mark || Math.hypot(bot.x - mark.x, bot.z - mark.z) > 1.15) {
       this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+      this.stuckStreak.delete(bot.id);
       return;
     }
     if (this.time - mark.t < 0.95) return;
+    // Tier 1 (~1s): sidestep / nudge. Tier 2 (~2s): also re-pick the route. Tier 3+: also switch objective or exit.
+    const streak = (this.stuckStreak.get(bot.id) ?? 0) + 1;
+    this.stuckStreak.set(bot.id, streak);
     this.nav.delete(bot.id);
     this.sidestep(bot);
     if (Math.hypot(bot.x - mark.x, bot.z - mark.z) < 0.7) this.sidestep(bot, 2.1);
     if (Math.hypot(bot.x - mark.x, bot.z - mark.z) < 1.15) this.rescueStuck(bot);
+    if (streak >= 2) this.repickRoute(bot, streak);
     this.stuckAnchor.set(bot.id, { x: bot.x, z: bot.z, t: this.time });
+  }
+
+  /**
+   * Escalated stuck recovery: forget cached routes and ladder/zip intents, flip the strafe side, and
+   * (from the third consecutive failure) take another objective or leave a crane deck by zipline/parachute.
+   */
+  private repickRoute(actor: Actor, streak: number): void {
+    this.nav.delete(actor.id);
+    this.ladderIntent.delete(actor.id);
+    this.aiWalk.delete(actor.id);
+    actor.strafe *= -1;
+    actor.think = 0;
+    if (actor.holding || actor.turretId) return;
+    if (actor.y > 6 && this.city.dropPoints.length && streak >= 3 && !this.aiTravel.busy(actor.id)) {
+      const walk = this.chooseDeckExit(actor);
+      if (walk) {
+        // Back-dated so the deck-walk completes immediately and launches.
+        this.aiWalk.set(actor.id, { ...walk, t: this.time - 100 });
+        this.log("stuck", `${actor.label} stuck on a crane deck; forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit.`);
+        return;
+      }
+    }
+    if (actor.kind === "bot" && streak >= 3) {
+      const options = this.bases
+        .filter((base) => base.owner !== actor.faction && base.def.id !== actor.objectiveId)
+        .sort((a, b) => Math.hypot(a.def.x - actor.x, a.def.z - actor.z) - Math.hypot(b.def.x - actor.x, b.def.z - actor.z));
+      if (options.length) actor.objectiveId = options[0].def.id;
+    }
   }
 
   private rescueStuck(actor: Actor): void {
@@ -4434,7 +4539,8 @@ export class Game {
     if (actor.y > 6) {
       // Attackers on a crane they do not own stay to capture it.
       const crane = this.bases.find((b) => (b.def.y ?? 0) > 6 && Math.hypot(actor.x - b.def.x, actor.z - b.def.z) < b.def.radius + 1.5);
-      if (crane && crane.owner !== actor.faction) return false;
+      // (A forced exit from stuck recovery overrides the "stay and capture" rule.)
+      if (crane && crane.owner !== actor.faction && !this.aiWalk.has(actor.id)) return false;
       let walk = this.aiWalk.get(actor.id);
       if (!walk) {
         walk = this.chooseDeckExit(actor) ?? undefined;
@@ -4540,7 +4646,8 @@ export class Game {
     if (dist < 0.6 && !climbing) return;
     if (dist < 0.08) return;
     actor.yaw = Math.atan2(dx, dz);
-    const step = actor.speed * scale * (actor.crouch ? 0.62 : 1) * dt;
+    const pace = actor.kind === "player" ? 1 : this.diffFor(actor).capture;
+    const step = actor.speed * scale * pace * (actor.crouch ? 0.62 : 1) * dt;
     const beforeX = actor.x;
     const beforeZ = actor.z;
     this.moveActor(actor, (dx / dist) * step, (dz / dist) * step);

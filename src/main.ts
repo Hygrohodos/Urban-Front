@@ -1,9 +1,9 @@
-import { SHOP_WEAPONS, UPGRADES, WEAPONS } from "./data";
+import { DIFFICULTY_KEY, SHOP_WEAPONS, UPGRADES, WEAPONS, isDifficulty, loadDifficulty } from "./data";
 import { Game, type MatchStats } from "./game";
 import { loadSave, writeSave } from "./save";
 import { isMapId, MAPS } from "./maps";
 import type { MapId } from "./map";
-import type { SaveData, UpgradeId, WeaponId } from "./types";
+import type { Difficulty, SaveData, UpgradeId, WeaponId } from "./types";
 import "./style.css";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
@@ -153,7 +153,23 @@ const duelSpeed = Math.max(1, Math.min(8, Number(duelParams.get("speed") || (spe
 let chosenMap: MapId = isMapId(duelParams.get("map")) ? (duelParams.get("map") as MapId) : "residential";
 let chosenNight = duelParams.get("time") === "night" || duelParams.get("night") === "1";
 
+// AI difficulty is persisted; ?difficulty=hard overrides it for tests.
+const urlDifficulty = duelParams.get("difficulty");
+let chosenDifficulty: Difficulty = isDifficulty(urlDifficulty) ? urlDifficulty : loadDifficulty();
+document.querySelectorAll<HTMLElement>("#difficulty-select .seg-btn").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    if (isDifficulty(btn.dataset.difficulty)) chosenDifficulty = btn.dataset.difficulty;
+    try {
+      localStorage.setItem(DIFFICULTY_KEY, chosenDifficulty);
+    } catch {
+      /* storage unavailable */
+    }
+    refreshSetup();
+  }),
+);
+
 function refreshSetup(): void {
+  document.querySelectorAll<HTMLElement>("#difficulty-select .seg-btn").forEach((btn) => btn.classList.toggle("on", btn.dataset.difficulty === chosenDifficulty));
   document.querySelectorAll<HTMLElement>("#map-select .seg-btn").forEach((btn) => btn.classList.toggle("on", btn.dataset.map === chosenMap));
   document.querySelectorAll<HTMLElement>("#time-select .seg-btn").forEach((btn) => btn.classList.toggle("on", (btn.dataset.time === "night") === chosenNight));
   const blurb = document.getElementById("map-blurb");
@@ -191,6 +207,7 @@ function deploy(): void {
       simSpeed: spectator ? duelSpeed : 1,
       map: chosenMap,
       night: chosenNight,
+      difficulty: chosenDifficulty,
     });
   } else {
     game.stop();
@@ -203,6 +220,7 @@ function deploy(): void {
       simSpeed: spectator ? duelSpeed : 1,
       map: chosenMap,
       night: chosenNight,
+      difficulty: chosenDifficulty,
     });
   }
   game.start();
