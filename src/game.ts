@@ -444,7 +444,7 @@ export class Game {
   private running = false;
   private paused = false;
   private ended = false;
-  private firstPerson = false;
+  private firstPerson = true;
   private debugFocus: { x: number; z: number; cx: number; cy: number; cz: number } | null = null;
   private yaw = 0;
   private pitch = 0.12;
@@ -2145,7 +2145,11 @@ export class Game {
       }
     }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
-    const visualOrigin = fromPlayer && (this.firstPerson || this.adsT > 0.35) ? this.viewMuzzle() : origin;
+    let visualOrigin = origin;
+    if (fromPlayer) {
+      if (this.firstPerson || this.adsT > 0.35) visualOrigin = this.viewMuzzle();
+      else if (!this.mannedTurret) visualOrigin = this.thirdPersonMuzzle();
+    }
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
     if (hitActor) {
       const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
@@ -4683,8 +4687,9 @@ export class Game {
     }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
-    const mx = (ix * cos - iz * sin) * speed * dt;
-    const mz = (-ix * sin - iz * cos) * speed * dt;
+    // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
+    const mx = (-ix * cos - iz * sin) * speed * dt;
+    const mz = (ix * sin - iz * cos) * speed * dt;
     this.moveActor(this.player, mx, mz);
 
     const steps = 4;
@@ -6030,6 +6035,15 @@ export class Game {
       this.slot = this.weapons.findIndex((w) => w.id === id);
       this.floater(def.name);
     }
+  }
+
+  /** World position of the third-person model's weapon muzzle (its muzzle flash mesh). */
+  private thirdPersonMuzzle(): THREE.Vector3 {
+    const model = this.player.model;
+    model.root.position.set(this.player.x, this.player.y, this.player.z);
+    model.root.rotation.y = this.yaw;
+    model.root.updateMatrixWorld(true);
+    return model.flash.getWorldPosition(new THREE.Vector3());
   }
 
   private viewMuzzle(): THREE.Vector3 {
