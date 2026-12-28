@@ -1611,16 +1611,29 @@ export class Game {
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     });
 
+    // Block browser scroll / pull-to-refresh / pinch while fingers are on the HUD.
+    const noScroll = (e: TouchEvent) => {
+      if (this.running) e.preventDefault();
+    };
+    for (const id of ["touch", "stick-zone", "aim-zone"]) {
+      $(id).addEventListener("touchmove", noScroll, { passive: false });
+      $(id).addEventListener("touchstart", noScroll, { passive: false });
+    }
+    canvas.addEventListener("touchmove", noScroll, { passive: false });
+    document.addEventListener("gesturestart", (e) => e.preventDefault());
+
     const stickZone = $("stick-zone");
     const aimZone = $("aim-zone");
     stickZone.addEventListener("pointerdown", (e) => this.onStick(e, true));
     stickZone.addEventListener("pointermove", (e) => this.onStick(e, false));
     stickZone.addEventListener("pointerup", (e) => this.endStick(e));
     stickZone.addEventListener("pointercancel", (e) => this.endStick(e));
+    stickZone.addEventListener("lostpointercapture", (e) => this.endStick(e));
     aimZone.addEventListener("pointerdown", (e) => this.onAim(e, true));
     aimZone.addEventListener("pointermove", (e) => this.onAim(e, false));
     aimZone.addEventListener("pointerup", (e) => this.endAim(e));
     aimZone.addEventListener("pointercancel", (e) => this.endAim(e));
+    aimZone.addEventListener("lostpointercapture", (e) => this.endAim(e));
 
     const hold = (id: string, on: (v: boolean) => void) => {
       const el = $(id);
@@ -1700,7 +1713,9 @@ export class Game {
   }
 
   private onStick(e: PointerEvent, down: boolean): void {
+    e.preventDefault();
     if (down) {
+      if (this.stick.active) return;
       this.stick.active = true;
       this.stick.id = e.pointerId;
       $("stick-zone").setPointerCapture(e.pointerId);
@@ -1729,7 +1744,9 @@ export class Game {
   }
 
   private onAim(e: PointerEvent, down: boolean): void {
+    e.preventDefault();
     if (down) {
+      if (this.aim.active) return;
       this.aim.active = true;
       this.aim.id = e.pointerId;
       $("aim-zone").setPointerCapture(e.pointerId);
