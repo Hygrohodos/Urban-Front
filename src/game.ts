@@ -448,6 +448,7 @@ export class Game {
   private paused = false;
   private ended = false;
   private firstPerson = true;
+  private viewBeforeTurret: boolean | null = null;
   private debugFocus: { x: number; z: number; cx: number; cy: number; cz: number } | null = null;
   private yaw = 0;
   private pitch = 0.12;
@@ -789,9 +790,14 @@ export class Game {
     writeSave(this.save);
   }
 
+  private setFirstPerson(on: boolean): void {
+    this.firstPerson = on;
+    $("btn-view").textContent = on ? "1ST" : "3RD";
+  }
+
   toggleView(): void {
-    this.firstPerson = !this.firstPerson;
-    $("btn-view").textContent = this.firstPerson ? "1ST" : "3RD";
+    if (this.mannedTurret) return;
+    this.setFirstPerson(!this.firstPerson);
   }
 
 
@@ -2183,7 +2189,7 @@ export class Game {
       this.player.yaw = this.yaw;
       this.mannedTurret.yaw = this.yaw;
       this.mannedTurret.model.head.rotation.y = this.yaw;
-      this.mannedTurret.model.head.rotation.x = -this.pitch * 0.45;
+      this.mannedTurret.model.head.rotation.x = -this.pitch;
       const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
@@ -5478,6 +5484,8 @@ export class Game {
     this.player.turretId = turret.id;
     this.ladder = null;
     this.mantle = null;
+    this.viewBeforeTurret = this.firstPerson;
+    this.setFirstPerson(true);
     this.holdTurretSeat();
     this.announce("Manning turret");
   }
@@ -5525,7 +5533,11 @@ export class Game {
     if (!gunner) return;
     const turret = this.turrets.find((item) => item.id === gunner.turretId) ?? this.turrets.find((item) => item.gunnerId === gunner.id) ?? null;
     gunner.turretId = null;
-    if (gunner.kind === "player") this.mannedTurret = null;
+    if (gunner.kind === "player") {
+      if (this.mannedTurret && this.viewBeforeTurret !== null) this.setFirstPerson(this.viewBeforeTurret);
+      this.viewBeforeTurret = null;
+      this.mannedTurret = null;
+    }
     if (!turret) return;
     turret.manned = false;
     turret.gunnerId = null;
@@ -6974,7 +6986,7 @@ export class Game {
     const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
     const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
     const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
-    const fpView = this.firstPerson || (zoomed && this.adsT > 0.35);
+    const fpView = this.firstPerson || Boolean(this.mannedTurret) || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
@@ -6996,8 +7008,13 @@ export class Game {
       else this.camera.position.set(fx + 11, 13.5, fz - 15);
       this.camera.lookAt(fx, this.debugFocus ? 1.05 : 1.5, fz);
     } else if (fpView) {
-      const eyeY = this.mannedTurret ? this.player.y + TURRET_BARREL_Y + 0.18 : eye;
-      this.camera.position.set(this.player.x, eyeY, this.player.z);
+      if (this.mannedTurret) {
+        // Gunner view: just behind and above the receiver, clear of the gun shield.
+        const t = this.mannedTurret;
+        this.camera.position.set(t.x - Math.sin(this.yaw) * 0.42, t.y + TURRET_BARREL_Y + 0.52, t.z - Math.cos(this.yaw) * 0.42);
+      } else {
+        this.camera.position.set(this.player.x, eye, this.player.z);
+      }
       this.camera.lookAt(this.camera.position.clone().add(look));
     } else {
       const indoor = this.indoorShell();
