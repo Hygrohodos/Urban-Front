@@ -407,6 +407,14 @@ declare global {
   }
 }
 
+// Offline support: relative URL so it works at "/" and under a subpath like "/Urban-Front/".
+// Production builds only, so the dev server and tests are unaffected.
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+  });
+}
+
 refreshMenu();
 window.__UF__ = api();
 show(hud, false);
