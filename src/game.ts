@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
-import { DIFFICULTY, PICKUP_LABEL, WEAPONS } from "./data";
+import { DIFFICULTY, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
 import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
 import { buildMap } from "./maps";
@@ -448,6 +448,7 @@ export class Game {
   private paused = false;
   private ended = false;
   private firstPerson = true;
+  private viewBeforeTurret: boolean | null = null;
   private debugFocus: { x: number; z: number; cx: number; cy: number; cz: number } | null = null;
   private yaw = 0;
   private pitch = 0.12;
@@ -475,6 +476,8 @@ export class Game {
   private stationMeshes: THREE.Group[] = [];
   private sprintTouch = false;
   private crouch = false;
+  /** Aim sensitivity multiplier (0.3x - 2.0x) for the aim stick, draggable FIRE and mouse look. */
+  private sens = loadSensitivity();
   private vy = 0;
   private grounded = true;
   private jumpQueued = false;
@@ -787,9 +790,14 @@ export class Game {
     writeSave(this.save);
   }
 
+  private setFirstPerson(on: boolean): void {
+    this.firstPerson = on;
+    $("btn-view").textContent = on ? "1ST" : "3RD";
+  }
+
   toggleView(): void {
-    this.firstPerson = !this.firstPerson;
-    $("btn-view").textContent = this.firstPerson ? "1ST" : "3RD";
+    if (this.mannedTurret) return;
+    this.setFirstPerson(!this.firstPerson);
   }
 
 
@@ -1291,6 +1299,7 @@ export class Game {
     this.pitch = 0.18;
     this.slot = 0;
     this.crouch = false;
+    this.refreshCrouchButton();
     this.vy = 0;
     this.grounded = true;
     this.jumpQueued = false;
@@ -1653,7 +1662,7 @@ export class Game {
       if (e.code === "Digit1") this.slot = 0;
       if (e.code === "Digit2" && this.weapons[1]) this.slot = 1;
       if (e.code === "Digit3" && this.weapons[2]) this.slot = Math.min(2, this.weapons.length - 1);
-      if (e.code === "KeyC") this.crouch = !this.crouch;
+      if (e.code === "KeyC" && !e.repeat) this.toggleCrouch();
       if (e.code === "Space") {
         e.preventDefault();
         this.jumpQueued = true;
@@ -1693,7 +1702,7 @@ export class Game {
     });
     window.addEventListener("mousemove", (e) => {
       if (document.pointerLockElement !== canvas || this.paused) return;
-      const k = 0.0022 * this.zoomScale();
+      const k = 0.0022 * this.lookScale();
       this.yaw -= e.movementX * k;
       this.pitch -= e.movementY * k;
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
@@ -1825,6 +1834,7 @@ export class Game {
     tap("btn-reload", () => this.reload());
     tap("btn-view", () => this.toggleView());
     tap("btn-ads", () => this.toggleAds());
+    tap("btn-crouch", () => this.toggleCrouch());
     tap("btn-streak", () => this.useStreak());
     tap("squad-follow", () => this.squadCommand("follow"));
     tap("squad-attack", () => this.squadCommand("attack"));
@@ -1839,6 +1849,30 @@ export class Game {
   /** Current look-direction sensitivity scale: tighter while zoomed. */
   private zoomScale(): number {
     return 1 - 0.55 * this.adsT;
+  }
+
+  /** Look scale applied to every aiming input: user sensitivity times the ADS reduction. */
+  private lookScale(): number {
+    return this.sens * this.zoomScale();
+  }
+
+  getSensitivity(): number {
+    return this.sens;
+  }
+
+  setSensitivity(v: number): void {
+    this.sens = clampSens(v);
+  }
+
+  toggleCrouch(): boolean {
+    if (!this.player?.alive || this.spectator() || this.mannedTurret) return this.crouch;
+    this.crouch = !this.crouch;
+    this.refreshCrouchButton();
+    return this.crouch;
+  }
+
+  private refreshCrouchButton(): void {
+    document.getElementById("btn-crouch")?.classList.toggle("on", this.crouch);
   }
 
   /** Zoomed FOV for the active weapon. Sniper gets the tightest scope. */
@@ -2106,7 +2140,7 @@ export class Game {
     }
     if (this.fireDrag.id >= 0 && (this.fireDrag.dx || this.fireDrag.dy)) {
       // Drag-aim from the FIRE finger: pixel deltas, scaled down while zoomed.
-      const k = 0.0042 * this.zoomScale();
+      const k = 0.0042 * this.lookScale();
       this.yaw -= this.fireDrag.dx * k;
       this.pitch -= this.fireDrag.dy * k;
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
@@ -2115,7 +2149,7 @@ export class Game {
     }
     if (this.aim.active) {
       const assist = this.touchMode ? this.aimAssist() : null;
-      const slow = (assist ? 1 - 0.55 * assist.weight : 1) * this.zoomScale();
+      const slow = (assist ? 1 - 0.55 * assist.weight : 1) * this.lookScale();
       this.yaw -= this.aim.x * 2.5 * dt * slow;
       this.pitch -= this.aim.y * 1.7 * dt * slow;
       if (assist) {
@@ -2155,13 +2189,14 @@ export class Game {
       this.player.yaw = this.yaw;
       this.mannedTurret.yaw = this.yaw;
       this.mannedTurret.model.head.rotation.y = this.yaw;
-      this.mannedTurret.model.head.rotation.x = -this.pitch * 0.45;
+      this.mannedTurret.model.head.rotation.x = -this.pitch;
       const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
-      if (this.actionQueued || this.jumpQueued) {
+      // Movement, jump and crouch are locked; only the Action button / E leaves the turret.
+      this.jumpQueued = false;
+      if (this.actionQueued) {
         this.actionQueued = false;
-        this.jumpQueued = false;
         this.exitTurret();
       }
       return;
@@ -2843,6 +2878,8 @@ export class Game {
     this.player.lastHitByPlayer = false;
     this.player.turretId = null;
     this.player.crouch = false;
+    this.crouch = false;
+    this.refreshCrouchButton();
     this.player.combat = "";
     this.player.threatId = 0;
     this.player.reload = 0;
@@ -5383,7 +5420,8 @@ export class Game {
       if (unit.alive) units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
     }
     const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
-    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases);
+    const facing = this.player.alive ? { x: this.player.x, z: this.player.z, yaw: this.yaw } : null;
+    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases, facing);
   }
 
   mortarSnapshot(): unknown[] {
@@ -5447,6 +5485,8 @@ export class Game {
     this.player.turretId = turret.id;
     this.ladder = null;
     this.mantle = null;
+    this.viewBeforeTurret = this.firstPerson;
+    this.setFirstPerson(true);
     this.holdTurretSeat();
     this.announce("Manning turret");
   }
@@ -5494,7 +5534,11 @@ export class Game {
     if (!gunner) return;
     const turret = this.turrets.find((item) => item.id === gunner.turretId) ?? this.turrets.find((item) => item.gunnerId === gunner.id) ?? null;
     gunner.turretId = null;
-    if (gunner.kind === "player") this.mannedTurret = null;
+    if (gunner.kind === "player") {
+      if (this.mannedTurret && this.viewBeforeTurret !== null) this.setFirstPerson(this.viewBeforeTurret);
+      this.viewBeforeTurret = null;
+      this.mannedTurret = null;
+    }
     if (!turret) return;
     turret.manned = false;
     turret.gunnerId = null;
@@ -6943,7 +6987,7 @@ export class Game {
     const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
     const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
     const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
-    const fpView = this.firstPerson || (zoomed && this.adsT > 0.35);
+    const fpView = this.firstPerson || Boolean(this.mannedTurret) || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
@@ -6965,8 +7009,13 @@ export class Game {
       else this.camera.position.set(fx + 11, 13.5, fz - 15);
       this.camera.lookAt(fx, this.debugFocus ? 1.05 : 1.5, fz);
     } else if (fpView) {
-      const eyeY = this.mannedTurret ? this.player.y + TURRET_BARREL_Y + 0.18 : eye;
-      this.camera.position.set(this.player.x, eyeY, this.player.z);
+      if (this.mannedTurret) {
+        // Gunner view: just behind and above the receiver, clear of the gun shield.
+        const t = this.mannedTurret;
+        this.camera.position.set(t.x - Math.sin(this.yaw) * 0.42, t.y + TURRET_BARREL_Y + 0.52, t.z - Math.cos(this.yaw) * 0.42);
+      } else {
+        this.camera.position.set(this.player.x, eye, this.player.z);
+      }
       this.camera.lookAt(this.camera.position.clone().add(look));
     } else {
       const indoor = this.indoorShell();
@@ -7250,7 +7299,9 @@ export class Game {
     if (this.player.alive) {
       ctx.save();
       ctx.translate(tx(this.player.x), tz(this.player.z));
-      ctx.rotate(-(this.spectator() ? this.player.yaw : this.yaw));
+      // Forward is (sin yaw, cos yaw) in world x/z; the map's y axis is -z, so a clockwise canvas rotation by +yaw
+      // turns the triangle's tip (drawn pointing up) toward the facing direction.
+      ctx.rotate(this.spectator() ? this.player.yaw : this.yaw);
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(0, -6);

@@ -266,15 +266,17 @@ export function buildRailyard(): CityMap {
     pickups.push({ id: `${id}-b`, kind, x, z, ...(y ? { y } : {}) });
     pickups.push({ id: `${id}-r`, kind, x: -x, z: -z, ...(y ? { y } : {}) });
   };
-  pick("p-shot", "shotgun", 4, -12);
-  pick("p-lmg", "lmg", -34, -22);
+  // Hidden: station wings (ground and upstairs), signal towers, and roofs of ladder cars on tracks +/-16 and +/-40
+  // (those roof ladders are point-symmetric, unlike the +/-28 tracks).
+  pick("p-shot", "shotgun", -15, -2.5);
+  pick("p-lmg", "lmg", -14, -2.5, 3.4);
   pick("p-sniper", "sniper", 30, -22, TOWER_H);
-  pick("p-shield", "shield", 8, -28, CAR_H);
-  pick("p-rocket", "rocket", -50, -46);
-  pick("p-med", "medkit", 14, -43);
-  pick("p-med2", "medkit", -30, -34);
-  pick("p-nade", "grenade", 42, -10);
-  pick("p-nade2", "grenade", -42, -20);
+  pick("p-shield", "shield", 32, -40, CAR_H);
+  pick("p-rocket", "rocket", 0, -40, CAR_H);
+  pick("p-med", "medkit", -18, 2.5);
+  pick("p-med2", "medkit", -32, -16, CAR_H);
+  pick("p-nade", "grenade", 0, -16, CAR_H);
+  pick("p-nade2", "grenade", -36, -34, TOWER_H);
 
   // --- Waypoints ---------------------------------------------------------------------------------------------------
   const wps: Waypoint[] = [];

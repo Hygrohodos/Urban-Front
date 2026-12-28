@@ -461,3 +461,24 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .mortar-title, .mortar-status, .mortar-info { grid-column: 1 / -1; }
   .mortar-info { min-height: 0; }
 }
+
+/* Main menu: stacked shooter-style buttons; setup and settings are their own screens. */
+.main-menu { flex-direction: column; align-items: stretch; width: min(360px, 100%); gap: 10px; margin-top: 4px; }
+.main-menu .btn { min-height: 48px; font-size: 16px; letter-spacing: 0.08em; text-transform: uppercase; }
+#setup .menu-card { width: min(720px, 100%); }
+.settings-list { display: grid; gap: 12px; margin: 8px 0 16px; }
+.setting-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.setting-row > span { min-width: 120px; color: var(--muted); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+.setting-row > strong { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.sens-range { flex: 1; min-width: 0; accent-color: var(--amber); touch-action: pan-y; min-height: 32px; }
+#pause .setting-row { margin: 4px 0 12px; }
+
+/* CRCH: left of JMP so it never overlaps JMP, FIRE, ADS, RLD or the aim ring. */
+.touch-btn.crouch {
+  position: absolute; right: calc(222px + var(--safe-right)); bottom: calc(18px + var(--safe-bottom));
+  width: 58px; height: 48px;
+}
+.touch-btn.crouch.on { background: rgba(226, 177, 90, 0.92); color: #1a1408; }
+@media (orientation: landscape) and (max-height: 500px) {
+  .touch-btn.crouch { right: calc(196px + var(--safe-right)); bottom: 10px; width: 54px; height: 40px; }
+}

@@ -1,4 +1,4 @@
-import { DIFFICULTY_KEY, SHOP_WEAPONS, UPGRADES, WEAPONS, isDifficulty, loadDifficulty } from "./data";
+import { DIFFICULTY_KEY, SHOP_WEAPONS, UPGRADES, WEAPONS, isDifficulty, loadDifficulty, loadSensitivity, saveSensitivity } from "./data";
 import { Game, type MatchStats } from "./game";
 import { loadSave, writeSave } from "./save";
 import { isMapId, MAPS } from "./maps";
@@ -11,6 +11,8 @@ let save = loadSave();
 let game: Game | null = null;
 
 const menu = document.getElementById("menu")!;
+const setup = document.getElementById("setup")!;
+const settings = document.getElementById("settings")!;
 const armory = document.getElementById("armory")!;
 const help = document.getElementById("help")!;
 const hud = document.getElementById("hud")!;
@@ -112,9 +114,64 @@ function setArmoryContext(fromPause: boolean): void {
   show(document.getElementById("btn-armory-deploy")!, !fromPause);
 }
 
+const AUTOFIRE_KEY = "urban-front-autofire";
+
+/** Auto-fire preference: the live game when one exists, else the saved choice (default on for touch devices). */
+function autoFireOn(): boolean {
+  if (game) return game.getAutoFire();
+  try {
+    const v = localStorage.getItem(AUTOFIRE_KEY);
+    if (v !== null) return v === "1";
+  } catch {
+    /* storage unavailable */
+  }
+  return window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 900;
+}
+
+function setAutoFire(on: boolean): void {
+  if (game) game.setAutoFire(on);
+  else {
+    try {
+      localStorage.setItem(AUTOFIRE_KEY, on ? "1" : "0");
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
+
+function setMuted(muted: boolean): void {
+  save.muted = muted;
+  writeSave(save);
+  game?.setMuted(muted);
+}
+
+let sensitivity = loadSensitivity();
+
+function refreshSens(): void {
+  for (const [range, label] of [["sens-range", "sens-val"], ["pause-sens-range", "pause-sens-val"]]) {
+    (document.getElementById(range) as HTMLInputElement).value = String(sensitivity);
+    document.getElementById(label)!.textContent = `${sensitivity.toFixed(2)}×`;
+  }
+}
+
+function refreshSettings(): void {
+  refreshSens();
+  document.getElementById("btn-set-auto")!.textContent = autoFireOn() ? "ON" : "OFF";
+  document.getElementById("btn-set-mute")!.textContent = save.muted ? "OFF" : "ON";
+}
+
 function refreshPause(): void {
+  refreshSens();
   document.getElementById("btn-pause-auto")!.textContent = `Auto-Fire: ${game?.getAutoFire() ? "ON" : "OFF"}`;
   document.getElementById("btn-pause-mute")!.textContent = `Mute: ${save.muted ? "ON" : "OFF"}`;
+}
+
+for (const id of ["sens-range", "pause-sens-range"]) {
+  document.getElementById(id)!.addEventListener("input", (e) => {
+    sensitivity = saveSensitivity(Number((e.target as HTMLInputElement).value));
+    game?.setSensitivity(sensitivity);
+    refreshSens();
+  });
 }
 
 function openPause(): void {
@@ -132,6 +189,8 @@ function openMenu(): void {
   setArmoryContext(false);
   game?.stop();
   show(menu, true);
+  show(setup, false);
+  show(settings, false);
   show(armory, false);
   show(help, false);
   show(hud, false);
@@ -192,6 +251,8 @@ refreshSetup();
 function deploy(): void {
   save = loadSave();
   show(menu, false);
+  show(setup, false);
+  show(settings, false);
   show(armory, false);
   show(help, false);
   show(results, false);
@@ -400,6 +461,32 @@ document.getElementById("btn-armory")!.addEventListener("click", () => {
   show(menu, false);
   show(armory, true);
 });
+document.getElementById("btn-single")!.addEventListener("click", () => {
+  refreshSetup();
+  show(menu, false);
+  show(setup, true);
+});
+document.getElementById("btn-setup-back")!.addEventListener("click", () => {
+  show(setup, false);
+  show(menu, true);
+});
+document.getElementById("btn-settings")!.addEventListener("click", () => {
+  refreshSettings();
+  show(menu, false);
+  show(settings, true);
+});
+document.getElementById("btn-settings-back")!.addEventListener("click", () => {
+  show(settings, false);
+  show(menu, true);
+});
+document.getElementById("btn-set-auto")!.addEventListener("click", () => {
+  setAutoFire(!autoFireOn());
+  refreshSettings();
+});
+document.getElementById("btn-set-mute")!.addEventListener("click", () => {
+  setMuted(!save.muted);
+  refreshSettings();
+});
 document.getElementById("btn-help")!.addEventListener("click", () => {
   show(menu, false);
   show(help, true);
@@ -436,17 +523,11 @@ const toggleAuto = () => {
 document.getElementById("btn-pause-auto")!.addEventListener("click", toggleAuto);
 document.getElementById("btn-auto")!.addEventListener("click", toggleAuto);
 document.getElementById("btn-pause-mute")!.addEventListener("click", () => {
-  save.muted = !save.muted;
-  writeSave(save);
-  game?.setMuted(save.muted);
+  setMuted(!save.muted);
   refreshPause();
 });
 document.getElementById("btn-quit")!.addEventListener("click", () => openMenu());
-document.getElementById("btn-mute")!.addEventListener("click", () => {
-  save.muted = !save.muted;
-  writeSave(save);
-  game?.setMuted(save.muted);
-});
+document.getElementById("btn-mute")!.addEventListener("click", () => setMuted(!save.muted));
 document.getElementById("btn-again")!.addEventListener("click", () => deploy());
 document.getElementById("btn-result-armory")!.addEventListener("click", () => {
   renderArmory();

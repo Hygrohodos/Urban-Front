@@ -188,6 +188,36 @@ export function loadDifficulty(): Difficulty {
   return "normal";
 }
 
+/** Aim sensitivity multiplier: right stick, draggable FIRE and mouse look. Saved in localStorage. */
+export const SENS_KEY = "urban-front-sens";
+export const SENS_MIN = 0.3;
+export const SENS_MAX = 2.0;
+export const SENS_DEFAULT = 0.85;
+
+export function clampSens(v: number): number {
+  return Number.isFinite(v) ? Math.max(SENS_MIN, Math.min(SENS_MAX, Math.round(v * 20) / 20)) : SENS_DEFAULT;
+}
+
+export function loadSensitivity(): number {
+  try {
+    const raw = localStorage.getItem(SENS_KEY);
+    if (raw !== null) return clampSens(Number(raw));
+  } catch {
+    /* storage unavailable */
+  }
+  return SENS_DEFAULT;
+}
+
+export function saveSensitivity(v: number): number {
+  const s = clampSens(v);
+  try {
+    localStorage.setItem(SENS_KEY, String(s));
+  } catch {
+    /* storage unavailable */
+  }
+  return s;
+}
+
 export const PICKUP_LABEL: Record<string, string> = {
   shotgun: "Combat Shotgun",
   rocket: "Rocket Launcher",
