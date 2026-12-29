@@ -82,6 +82,11 @@ function addBuildingDetail(city: CityMap, batch: MeshBatch): void {
     batch.box(ux, shell.roofY + 0.7, uz, 1.5, 0.9, 1.1, 0x70767c);
     batch.box(ux, shell.roofY + 1.22, uz, 0.9, 0.14, 0.7, 0x4a4f54);
     batch.box(cx - (ux - cx) * 0.6, shell.roofY + 0.55, cz - (uz - cz) * 0.6, 0.5, 0.6, 0.5, 0x5a6066);
+    // Rooftop units are solid cover (low enough to vault).
+    const solidBox = (x: number, z: number, w2: number, d2: number, h: number) =>
+      city.colliders.push({ minX: x - w2 / 2, maxX: x + w2 / 2, minZ: z - d2 / 2, maxZ: z + d2 / 2, minY: shell.roofY, maxY: shell.roofY + h });
+    solidBox(ux, uz, 1.5, 1.1, 1.29);
+    solidBox(cx - (ux - cx) * 0.6, cz - (uz - cz) * 0.6, 0.5, 0.5, 0.85);
   }
 }
 

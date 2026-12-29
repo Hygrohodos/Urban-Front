@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { MeshBatch } from "../batch";
 import { texturedPlane } from "../textures";
+import { tagStairs } from "../collision";
 import { emitBand, makeDoor, type BuildingShell, type DoorDef, type Opening } from "../buildings";
 import { addForts } from "../forts";
 import { addBox, lambert, waypointOpen, type CityMap, type RoadRect } from "../map";
@@ -150,7 +151,9 @@ export function buildRailyard(): CityMap {
     const steps = 9;
     const rise = FLOOR_Y / steps;
     const sx0 = cx - 5.9;
+    const stairFrom = colliders.length;
     for (let i = 0; i < steps; i++) solid(sx0 + i * 0.4, sx0 + (i + 1) * 0.4, 0, (i + 1) * rise, -zs + WALL, -zs + WALL + 1.2, 0x6d5a46);
+    tagStairs(colliders, stairFrom);
     const holeZ = -zs + WALL + 1.26;
     solid(x0 + WALL, x1 - WALL, FLOOR_Y - SLAB, FLOOR_Y, holeZ, zs - WALL, 0x7d7268);
     solid(sx0 + steps * 0.4 + 0.04, x1 - WALL, FLOOR_Y - SLAB, FLOOR_Y, -zs + WALL, holeZ, 0x7d7268);

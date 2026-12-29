@@ -20,6 +20,9 @@ try {
 
   const m = await server.ssrLoadModule("/src/mortar.ts");
   check(Math.abs(m.ARTILLERY_BLAST_RADIUS - m.MORTAR_BLAST_RADIUS * 1.75) < 1e-9, "artillery radius is 1.75x mortar");
+  check(m.MORTAR_BLAST_DAMAGE === 85, "mortar damage is 85");
+  check(Math.abs(m.MORTAR_BLAST_RADIUS - 5.4) < 1e-9, "mortar blast radius is 5.4 (3.6 x 1.5)");
+  check(Math.abs(m.ARTILLERY_BLAST_RADIUS - 9.45) < 1e-9, "artillery blast radius is 9.45");
   check(m.ARTILLERY_SHELLS === 12 && m.ARTILLERY_SECONDS === 10, "12 shells over 10 seconds");
   const seen = [];
   for (let i = 0; i < 200; i++) {

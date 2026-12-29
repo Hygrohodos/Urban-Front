@@ -1,5 +1,6 @@
 import type * as THREE from "three";
 import { MeshBatch } from "./batch";
+import { tagStairs } from "./collision";
 import type { AABB, BaseDef, CoverPoint, Waypoint } from "./types";
 
 export interface TurretAnchor {
@@ -211,6 +212,7 @@ export function addForts(
       const rise = PLAT_H / STEP_COUNT;
       const edge = alongZ ? cz - sz * (PLAT / 2) : cx - sx * (PLAT / 2);
       const inward = alongZ ? -sz : -sx;
+      const stairFrom = colliders.length;
       for (let i = 0; i < STEP_COUNT; i++) {
         const h = rise * (i + 1);
         const dist = (STEP_COUNT - 1 - i) * STEP_DEPTH + STEP_DEPTH / 2;
@@ -221,6 +223,7 @@ export function addForts(
         const d = alongZ ? STEP_DEPTH : STEP_WIDTH;
         addSolid(batch, colliders, stepX, baseY + h / 2, stepZ, w, h, d, CONCRETE_DARK);
       }
+      tagStairs(colliders, stairFrom);
       const footDist = STEP_COUNT * STEP_DEPTH + 0.55;
       const deckDist = 0.55;
       const stairX = alongZ ? cx : edge + inward * footDist;

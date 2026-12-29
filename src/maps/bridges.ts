@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { MeshBatch } from "../batch";
 import { texturedPlane } from "../textures";
 import type { BuildingShell } from "../buildings";
+import { tagStairs } from "../collision";
 import { addForts } from "../forts";
 import { addBox, lambert, waypointOpen, type CityMap, type RoadRect } from "../map";
 import { addFenceRun, addLadderMesh, addVehicle, pushBox, type FenceAnchor, type TankAnchor, type VehicleAnchor, type VehicleKind, type BuildingAnchor } from "../street";
@@ -131,15 +132,17 @@ export function buildBridges(): CityMap {
   for (const side of [-1, 1]) wall(side * (CANAL_HALF + 0.3), 0, 0.6, RIVER * 2, -3.2, WALL_H, 0x6a7078);
   // Stairs down to the canal: 10 steps of 0.3 over 6 units on each end.
   const STEPS = 10;
+  const stairFrom = colliders.length;
   for (const s of [-1, 1]) {
     for (let i = 0; i < STEPS; i++) {
       const h = (i + 1) * (-CANAL_Y / STEPS);
       const zc = s * (RIVER + (i + 0.5) * (RAMP_LEN / STEPS));
-      addBox(batch, colliders, 0, CANAL_Y + h / 2, zc, CANAL_HALF * 2 - 1.2, h, RAMP_LEN / STEPS, 0x8a8478);
+      addBox(batch, colliders, 0, CANAL_Y + h / 2, zc, CANAL_HALF * 2, h, RAMP_LEN / STEPS, 0x8a8478);
     }
     batch.box(-CANAL_HALF + 0.9, 0.55, s * (RIVER + RAMP_LEN / 2), 0.1, 1.1, RAMP_LEN, 0xe0c030);
     batch.box(CANAL_HALF - 0.9, 0.55, s * (RIVER + RAMP_LEN / 2), 0.1, 1.1, RAMP_LEN, 0xe0c030);
   }
+  tagStairs(colliders, stairFrom);
 
   // --- Bases -----------------------------------------------------------------------------------------------
   const fortBuild = addForts(group, colliders, cover, BRIDGE_BASES, bridgeGround, { mortars: true });

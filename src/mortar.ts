@@ -11,8 +11,8 @@ export const MORTAR_RELOAD_AFTER_IMPACT = 2.0;
 /** How close (and facing) the player must stand to use the pit. */
 export const MORTAR_USE_RANGE = 3.4;
 /** Blast spec: identical to a small propane tank. */
-export const MORTAR_BLAST_RADIUS = 3.6;
-export const MORTAR_BLAST_DAMAGE = 52;
+export const MORTAR_BLAST_RADIUS = 5.4;
+export const MORTAR_BLAST_DAMAGE = 85;
 
 export type MortarPhase = "ready" | "flight" | "reloading";
 

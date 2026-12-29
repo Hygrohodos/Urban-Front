@@ -57,6 +57,8 @@ export interface AABB {
   maxZ: number;
   minY: number;
   maxY: number;
+  /** Part of a walkable staircase: never a mantle/CLIMB target. */
+  stair?: boolean;
 }
 
 export interface BaseDef {

@@ -57,6 +57,79 @@ class ColliderGrid {
 
 let grid: ColliderGrid | null = null;
 
+/**
+ * Marks the colliders added since `from` as staircase steps (walkable, never a CLIMB/vault target) and
+ * replaces each step by a run of thin slices rising at most ~0.1 apiece. The visual steps stay as built,
+ * but collision becomes a smooth ramp: the player circle (wider than a tread) can step onto it from any
+ * side without catching on the next riser, and walking down snaps to the slice below.
+ */
+export function tagStairs(boxes: AABB[], from: number): void {
+  const steps = boxes.slice(from);
+  const out: AABB[] = [];
+  const touching = (a: AABB, b: AABB) =>
+    a.minX <= b.maxX + 0.03 && b.minX <= a.maxX + 0.03 && a.minZ <= b.maxZ + 0.03 && b.minZ <= a.maxZ + 0.03;
+  for (const box of steps) {
+    const alongX = box.maxX - box.minX <= box.maxZ - box.minZ; // the run axis is the shorter footprint side
+    const lo = alongX ? box.minX : box.minZ;
+    const hi = alongX ? box.maxX : box.maxZ;
+    // Neighbour steps on either side along the run axis.
+    let lowerSide = 0;
+    let lowerTop = box.minY;
+    let higherSide = 0;
+    for (const other of steps) {
+      if (other === box || !touching(box, other) || Math.abs(other.minY - box.minY) > 0.01) continue;
+      const olo = alongX ? other.minX : other.minZ;
+      const side = olo >= hi - 0.03 ? 1 : olo + (alongX ? other.maxX - other.minX : other.maxZ - other.minZ) <= lo + 0.03 ? -1 : 0;
+      if (side === 0) continue;
+      if (other.maxY < box.maxY - 0.01) {
+        lowerSide = side;
+        lowerTop = other.maxY;
+      } else if (other.maxY > box.maxY + 0.01) higherSide = side;
+    }
+    // Ascend away from the lower neighbour (or toward the higher one for the first step).
+    const dir = lowerSide !== 0 ? -lowerSide : higherSide !== 0 ? higherSide : 1;
+    const n = Math.max(1, Math.ceil((box.maxY - lowerTop) / 0.06));
+    const len = (hi - lo) / n;
+    for (let k = 0; k < n; k++) {
+      const a = dir === 1 ? lo + k * len : hi - (k + 1) * len;
+      const b = a + len;
+      const top = lowerTop + ((box.maxY - lowerTop) * (k + 1)) / n;
+      out.push({
+        minX: alongX ? a : box.minX,
+        maxX: alongX ? b : box.maxX,
+        minZ: alongX ? box.minZ : a,
+        maxZ: alongX ? box.maxZ : b,
+        minY: box.minY,
+        maxY: top,
+        stair: true,
+      });
+    }
+  }
+  boxes.length = from;
+  boxes.push(...out);
+}
+
+/** Walkable surface height at (x, z) for feet at feetY: ground, or the highest collider top within a step-up. */
+export function supportHeightAt(
+  boxes: AABB[],
+  groundHeight: (x: number, z: number) => number,
+  x: number,
+  z: number,
+  feetY: number,
+  stepHeight: number,
+): number {
+  let best = groundHeight(x, z);
+  const R = 0.28;
+  for (const box of collidersNear(boxes, x - R, x + R, z - R, z + R)) {
+    // Stair slices are sampled at the walker's centre so the ramp neither leads nor lags the feet.
+    const r = box.stair ? 0.03 : R;
+    if (x < box.minX - r || x > box.maxX + r || z < box.minZ - r || z > box.maxZ + r) continue;
+    const top = box.maxY;
+    if (top <= feetY + stepHeight && top >= best - 0.01) best = top;
+  }
+  return best;
+}
+
 export function indexColliders(boxes: AABB[]): void {
   grid = new ColliderGrid(boxes);
 }
@@ -133,7 +206,7 @@ function circleOverlaps(
   const limit = Math.max(0.05, radius - 0.012);
   const nearby = fillNear(colliders, px - radius - 0.2, px + radius + 0.2, pz - radius - 0.2, pz + radius + 0.2, nearScratch);
   for (const box of nearby) {
-    if (y + height <= box.minY + 0.04 || y >= box.maxY - 0.48) continue;
+    if (y + height <= box.minY + 0.04 || y >= box.maxY - (box.stair ? 0.56 : 0.48)) continue;
     const nearestX = Math.max(box.minX, Math.min(px, box.maxX));
     const nearestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
     const dx = px - nearestX;
@@ -156,7 +229,7 @@ export function resolveCircle(
   for (let iter = 0; iter < 4; iter++) {
     const nearby = fillNear(colliders, px - radius - 0.4, px + radius + 0.4, pz - radius - 0.4, pz + radius + 0.4, alongScratch);
     for (const box of nearby) {
-      if (y + height <= box.minY + 0.04 || y >= box.maxY - 0.48) continue;
+      if (y + height <= box.minY + 0.04 || y >= box.maxY - (box.stair ? 0.56 : 0.48)) continue;
       const nearestX = Math.max(box.minX, Math.min(px, box.maxX));
       const nearestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
       let dx = px - nearestX;

@@ -4,7 +4,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { GameAudio } from "./audio";
-import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
+import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, supportHeightAt, sweepSphere } from "./collision";
 import { capturePhase, stepCapture } from "./capture";
 import { DIFFICULTY, DIFFICULTY_BASE, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
@@ -688,6 +688,8 @@ export class Game {
   private minigunSpinT = 0;
   private minigunAngle = 0;
   private uavUntil = 0;
+  /** Recent enemy shots, shown as red pings on the mortar/artillery map for 3s. */
+  private firePings: Array<{ x: number; z: number; t: number }> = [];
   private mapId: MapId = "residential";
   private night = false;
   private difficulty: Difficulty = "normal";
@@ -1403,6 +1405,7 @@ export class Game {
     this.minigunSaved = null;
     this.minigunSpinT = 0;
     this.uavUntil = 0;
+    this.firePings = [];
     this.alertTimer = 0;
     this.baseWatch.clear();
     this.teamNadeReady = { blue: 0, red: 0 };
@@ -2600,6 +2603,7 @@ export class Game {
     else actor.mag -= 1;
     actor.shotsFired += 1;
     actor.protectUntil = 0; // firing ends spawn protection
+    this.pingShot(actor.faction, actor.x, actor.z);
     actor.model.flash.visible = true;
     actor.flash = 0.05;
     if (fromPlayer) this.viewFlash = 0.07;
@@ -5626,14 +5630,7 @@ export class Game {
   }
 
   private supportHeight(x: number, z: number, feetY: number): number {
-    let best = this.city.groundHeight(x, z);
-    const r = 0.28;
-    for (const box of collidersNear(this.city.colliders, x - r, x + r, z - r, z + r)) {
-      if (x < box.minX - r || x > box.maxX + r || z < box.minZ - r || z > box.maxZ + r) continue;
-      const top = box.maxY;
-      if (top <= feetY + STEP_HEIGHT && top >= best - 0.01) best = top;
-    }
-    return best;
+    return supportHeightAt(this.city.colliders, this.city.groundHeight, x, z, feetY, STEP_HEIGHT);
   }
 
   private findMantle(maxRise = MANTLE_MAX): { x: number; y: number; z: number } | null {
@@ -5644,6 +5641,7 @@ export class Game {
     let best: { x: number; y: number; z: number; top: number } | null = null;
     for (const box of collidersNear(this.city.colliders, px - 0.4, px + 0.4, pz - 0.4, pz + 0.4)) {
       if (px < box.minX - 0.15 || px > box.maxX + 0.15 || pz < box.minZ - 0.15 || pz > box.maxZ + 0.15) continue;
+      if (box.stair) continue; // staircases are walked, never climbed or vaulted
       const rise = box.maxY - this.player.y;
       if (rise < 0.55 || rise > maxRise + 0.02) continue;
       const standX = Math.max(box.minX + 0.35, Math.min(box.maxX - 0.35, px + fx * 0.35));
@@ -6321,6 +6319,7 @@ export class Game {
     };
     pit.phase = "flight";
     pit.shots += 1;
+    this.pingShot(pit.faction, pit.x, pit.z);
     this.audio.gun("rocket");
     this.incomingShell(pit.aimX, pit.aimZ, pit.shell.duration);
     this.log("mortar", `${pit.id} fired at ${pit.aimX.toFixed(1)},${pit.aimZ.toFixed(1)} (${pit.shell.duration.toFixed(1)}s flight).`);
@@ -6370,6 +6369,12 @@ export class Game {
     this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, ov.units, ov.bases, ov.facing);
   }
 
+  private pingShot(faction: string, x: number, z: number): void {
+    if (faction === this.player?.faction) return;
+    this.firePings.push({ x, z, t: this.time });
+    if (this.firePings.length > 60) this.firePings.shift();
+  }
+
   /** Units, bases and player arrow drawn on the full-screen targeting map. */
   private overlayData(): {
     units: OverlayUnit[];
@@ -6377,9 +6382,20 @@ export class Game {
     facing: { x: number; z: number; yaw: number } | null;
   } {
     const units: OverlayUnit[] = [];
-    for (const bot of this.bots) if (bot.alive) units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    const uav = this.time < this.uavUntil;
+    const mine = this.player.faction;
+    for (const bot of this.bots) {
+      if (!bot.alive || (bot.faction !== mine && !uav)) continue;
+      units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    }
     for (const unit of this.commanders()) {
-      if (unit.alive) units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+      if (!unit.alive || (unit.faction !== mine && !uav)) continue;
+      units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+    }
+    this.firePings = this.firePings.filter((p) => this.time - p.t < 3);
+    for (const p of this.firePings) {
+      const k = 1 - (this.time - p.t) / 3;
+      units.push({ x: p.x, z: p.z, color: `rgba(255,50,50,${(0.35 + 0.65 * k).toFixed(2)})`, r: 4 + 5 * (1 - k) });
     }
     const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
     const facing = this.player.alive ? { x: this.player.x, z: this.player.z, yaw: this.yaw } : null;
@@ -6696,6 +6712,7 @@ export class Game {
     turret.model.flash.visible = true;
     turret.flash = 0.06;
     turret.shots += 1;
+    this.pingShot(faction, turret.x, turret.z);
     this.audio.gun("turret");
     if (hitActor) {
       hitActor.lastHitBy = gunner?.id ?? (fromPlayer ? this.player.id : 0);
