@@ -83,6 +83,14 @@ function setViewGun(id: WeaponId): void {
   viewmodel.add(gunModel(id));
 }
 scene.add(camera);
+// Muzzle flash and recoil kick on every player shot; the crosshair flashes red on a zombie hit.
+let kick = 0;
+const flash = new THREE.Mesh(new THREE.PlaneGeometry(0.22, 0.22), new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9, depthTest: false }));
+flash.position.set(0, 0.02, -0.95);
+flash.renderOrder = 10;
+flash.visible = false;
+viewmodel.add(flash);
+let hitTimer = 0;
 
 // Ammo crates (one in every sixth building) and live grenades.
 const crateMeshes: THREE.Mesh[] = [];
@@ -528,6 +536,7 @@ function buildControls(): void {
   ctl.mx = mx;
   ctl.mz = mz;
   ctl.fire = input.fireBtn || input.mouseFire;
+  ctl.autoFire = autoFireOn();
   ctl.barricade = input.barBtn || k.has("KeyE");
   ctl.jump = input.jumpQueued;
   input.jumpQueued = false;
@@ -540,6 +549,23 @@ function buildControls(): void {
   ctl.ads = input.adsOn || rightMouse;
 }
 let rightMouse = false;
+
+/** Auto-fire like Urban Front: saved choice, otherwise on for touch devices only. */
+function autoFireOn(): boolean {
+  return settings.autoFire ?? touch;
+}
+function refreshAuto(): void {
+  const on = autoFireOn();
+  const b = $("btn-auto");
+  b.classList.toggle("on", on);
+  b.textContent = on ? "AUTO" : "auto";
+}
+bindButton("btn-auto", () => {
+  settings.autoFire = !autoFireOn();
+  saveSettings(settings);
+  refreshAuto();
+});
+refreshAuto();
 
 // ------------------------------------------------------------------ HUD
 let toastTimer = 0;
@@ -733,7 +759,9 @@ function placeCamera(s: Sim): void {
   }
   const reloadFrac = s.gear.reload > 0 ? 1 - s.gear.reload / WEAPONS[id].reload : 0;
   const dip = reloadFrac > 0 ? Math.sin(Math.min(1, reloadFrac) * Math.PI) * 0.18 : 0;
-  viewmodel.position.set(0.18 * (1 - s.ads), -0.2 + 0.08 * s.ads - dip, -0.45);
+  kick = Math.max(0, kick - 0.016 * 9);
+  flash.visible = kick > 0.6 && !thirdPerson;
+  viewmodel.position.set(0.18 * (1 - s.ads), -0.2 + 0.08 * s.ads - dip, -0.45 + kick * 0.05);
   const gm = gunModel(id);
   for (const m of gm.userData.mags as THREE.Mesh[]) m.position.y = (m.userData.baseY as number) - (reloadFrac > 0.1 && reloadFrac < 0.7 ? 0.12 : 0);
   if (!thirdPerson) {
@@ -807,7 +835,14 @@ function frame(now: number): void {
   const events = sim.drainEvents();
   // Tracers for the player's shots (the sim tags them with the weapon id).
   for (const e of events) {
+    if (e.type === "hit") {
+      const ch = $("crosshair");
+      ch.classList.add("hit");
+      clearTimeout(hitTimer);
+      hitTimer = window.setTimeout(() => ch.classList.remove("hit"), 130);
+    }
     if (e.type !== "shot" || !e.weapon) continue;
+    kick = 1;
     const cp = Math.cos(p.pitch);
     const dx = -Math.sin(p.yaw) * cp;
     const dy = Math.sin(p.pitch);
