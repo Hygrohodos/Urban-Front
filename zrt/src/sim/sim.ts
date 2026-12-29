@@ -9,6 +9,7 @@ import {
   MAX_ACTORS,
   PLAYER_MAX_HP,
   PLAYER_SPEED,
+  HEAD_HEIGHT,
   RULES,
   ZOMBIE_REACH,
   infectedPercent,
@@ -57,9 +58,8 @@ export interface Controls {
   reload?: boolean;
   swap?: boolean;
   grenade?: boolean;
-  /** Held: aim down sights, sprint, crouch (Urban Front's 1.55x / 0.55x movement multipliers). */
+  /** Held: aim down sights, crouch (Urban Front's 0.55x crouch multiplier). */
   ads?: boolean;
-  sprint?: boolean;
   crouch?: boolean;
 }
 
@@ -92,7 +92,6 @@ export interface LiveGrenade {
 const ACCEL_GROUND = 13;
 const DECEL_GROUND = 17;
 const ACCEL_AIR = 3.2;
-const SPRINT_MULT = 1.55;
 const CROUCH_MULT = 0.55;
 const JUMP_SPEED = Math.sqrt(2 * 24 * 2);
 const CRATE_RESPAWN = 60;
@@ -304,8 +303,7 @@ export class Sim {
     p.mvx += (tx - p.mvx) * k;
     p.mvz += (tz - p.mvz) * k;
     if (Math.hypot(p.mvx, p.mvz) < 0.01 && want < 0.01) p.mvx = p.mvz = 0;
-    const sprint = !!ctl.sprint && !p.crouch && ctl.mz > 0.3 && this.ads < 0.3;
-    const pace = PLAYER_SPEED * (sprint ? SPRINT_MULT : 1) * (p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92);
+    const pace = PLAYER_SPEED *(p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92);
     // yaw 0 faces -z; forward = (-sin, -cos).
     const wx = (p.mvx * cy - p.mvz * sy) * pace;
     const wz = (-p.mvx * sy - p.mvz * cy) * pace;
@@ -502,6 +500,9 @@ export class Sim {
     return this.barricadeDoor;
   }
 
+  /** Set by shoot() when a round hit a zombie's head (read by firePlayer for the hit marker). */
+  headHit = false;
+
   private firePlayer(): void {
     const p = this.player;
     const w = currentWeapon(this.gear);
@@ -514,13 +515,14 @@ export class Sim {
     const spread = def.spread * (1 - 0.55 * this.ads) * (p.crouch ? 0.8 : 1);
     const eye = p.y + this.eyeHeight();
     let hitZombie = false;
+    this.headHit = false;
     const killedBefore = this.crowd.zombiesKilled;
     for (let i = 0; i < def.pellets; i++) {
       const h = this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
       if (h >= 0 && this.crowd.kind[h] === KIND_ZOMBIE) hitZombie = true;
     }
     if (this.crowd.zombiesKilled > killedBefore) hitZombie = true;
-    if (hitZombie) this.events.push({ type: "hit", x: p.x, y: eye, z: p.z });
+    if (hitZombie) this.events.push({ type: "hit", x: p.x, y: eye, z: p.z, head: this.headHit });
     this.events.push({ type: "shot", x: p.x, y: eye, z: p.z, weapon: w.id });
     this.crowd.hearNoise(p.x, p.y, p.z, 38);
   }
@@ -534,7 +536,10 @@ export class Sim {
     const l = Math.hypot(sx, sy, sz);
     const hit = this.crowd.raycast(ox, oy, oz, sx / l, sy / l, sz / l, range);
     if (hit) {
-      this.crowd.damage(hit.index, damage);
+      // Any head hit (each pellet, player or bot) kills a zombie outright, whatever its HP.
+      const head = this.crowd.kind[hit.index] === KIND_ZOMBIE && hit.y > this.crowd.y[hit.index] + HEAD_HEIGHT;
+      if (head) this.headHit = true;
+      this.crowd.damage(hit.index, head ? Math.max(damage, this.crowd.hp[hit.index]) : damage);
       return hit.index;
     }
     return -1;

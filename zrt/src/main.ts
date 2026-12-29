@@ -151,7 +151,6 @@ const input = {
   reloadQueued: false,
   swapQueued: false,
   nadeQueued: false,
-  sprintBtn: false,
   adsOn: false,
   crouchOn: false,
 };
@@ -479,7 +478,6 @@ const setFire = (on: boolean): void => {
 holdButton("btn-fire", setFire, true);
 holdButton("btn-fire-left", setFire, true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
-holdButton("btn-sprint", (on) => (input.sprintBtn = on));
 tapButton("btn-reload", () => (input.reloadQueued = true));
 tapButton("btn-swap", () => (input.swapQueued = true));
 tapButton("btn-nade", () => (input.nadeQueued = true));
@@ -546,7 +544,6 @@ function buildControls(): void {
   ctl.swap = input.swapQueued;
   ctl.grenade = input.nadeQueued;
   input.reloadQueued = input.swapQueued = input.nadeQueued = false;
-  ctl.sprint = input.sprintBtn || k.has("ShiftLeft") || k.has("ShiftRight");
   ctl.crouch = input.crouchOn;
   ctl.ads = input.adsOn || rightMouse;
 }
@@ -615,7 +612,6 @@ function updateHud(s: Sim): void {
   $("ammo-res").textContent = String(w.reserve);
   $("ammo-nade").textContent = String(s.gear.grenades);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
-  $("btn-sprint").classList.toggle("on", input.sprintBtn);
   const cand = s.barricadeCandidate;
   const btn = $("btn-barricade");
   btn.classList.toggle("hidden", cand < 0);
@@ -853,8 +849,9 @@ function frame(now: number): void {
     if (e.type === "hit") {
       const ch = $("crosshair");
       ch.classList.add("hit");
+      ch.classList.toggle("head", !!e.head);
       clearTimeout(hitTimer);
-      hitTimer = window.setTimeout(() => ch.classList.remove("hit"), 130);
+      hitTimer = window.setTimeout(() => ch.classList.remove("hit", "head"), e.head ? 260 : 130);
     }
     if (e.type !== "shot" || !e.weapon) continue;
     kick = 1;
