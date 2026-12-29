@@ -119,4 +119,6 @@ export interface DifficultyParams {
   nadeChance: number;
   /** Multiplier on AI move speed (capture pressure). */
   capture: number;
+  /** Squad coordination: 0 = solo bots (Easy), 1 = rally/escort/flank/turret watch (Normal), >1 = more of it (Hard). */
+  teamwork: number;
 }
