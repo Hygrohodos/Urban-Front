@@ -34,8 +34,25 @@ export interface MatchStats {
   botKills: number;
   commanderKills: number;
   coins: number;
+  /** Coin breakdown for the post-match summary. `coins` is the capped total. */
+  coinBreakdown: { kills: number; captures: number; result: number; timeBonus: number };
   won: boolean;
 }
+
+/** Hard cap on coins earned in one match. */
+export const MATCH_COIN_CAP = 50;
+/** Bot kills stop paying after this many coins, so farming bots can't fill the cap alone. */
+const BOT_KILL_COIN_CAP = 10;
+/** Max early-victory bonus (scaled by the fraction of the 10-minute timer left). */
+const EARLY_WIN_BONUS_MAX = 12;
+const emptyStats = (): MatchStats => ({
+  captures: 0,
+  botKills: 0,
+  commanderKills: 0,
+  coins: 0,
+  coinBreakdown: { kills: 0, captures: 0, result: 0, timeBonus: 0 },
+  won: false,
+});
 
 export interface GameOptions {
   aiDuel?: boolean;
@@ -386,7 +403,7 @@ const JUMP_HEIGHT = 0.5 * ONE_STORY_HEIGHT;
 const JUMP_SPEED = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
 const MANTLE_MAX = 0.75 * ONE_STORY_HEIGHT;
 const STEP_HEIGHT = 0.48;
-const TURRET_RANGE = 19;
+const TURRET_RANGE = 25; // was 19 (+30%)
 const AUTOFIRE_KEY = "urban-front-autofire";
 const TURRET_DAMAGE = 4.2;
 const TURRET_HP = 92;
@@ -455,6 +472,8 @@ export class Game {
   private keys = new Set<string>();
   private mouseDown = false;
   private fireHeld = false;
+  private fireLeftId = -1;
+  private fireLeftHeld = false;
   private autoFirePref: boolean | null = (() => {
     try {
       const v = localStorage.getItem(AUTOFIRE_KEY);
@@ -530,7 +549,7 @@ export class Game {
   private hurtTimer = 0;
   private playerRespawn = 0;
   private commanderRespawn = 0;
-  private stats: MatchStats = { captures: 0, botKills: 0, commanderKills: 0, coins: 0, won: false };
+  private stats: MatchStats = emptyStats();
   private viewmodel = makeViewmodel();
   private viewFlash = 0;
   private sky: THREE.Mesh;
@@ -1262,7 +1281,7 @@ export class Game {
     this.coverShots = 0;
     this.coverReloads = 0;
     this.unmannedTurretShots = 0;
-    this.stats = { captures: 0, botKills: 0, commanderKills: 0, coins: 0, won: false };
+    this.stats = emptyStats();
     this.score = {
       blue: { captures: 0, commanderKills: 0, botKills: 0, commanderDeaths: 0, hqBonus: 0 },
       red: { captures: 0, commanderKills: 0, botKills: 0, commanderDeaths: 0, hqBonus: 0 },
@@ -1799,6 +1818,48 @@ export class Game {
     fireBtn.addEventListener("pointerleave", (e) => {
       if (e.pointerType === "mouse") this.fireHeld = false;
     });
+    // Left FIRE: stationary shoot button with its own Touch.identifier and held flag. wantsFire ORs both FIRE
+    // buttons, so releasing one never cuts off the other.
+    const fireLeft = $("btn-fire-left");
+    fireLeft.addEventListener(
+      "touchstart",
+      (e) => {
+        e.preventDefault();
+        const t = e.changedTouches[0];
+        if (!t || this.fireLeftId >= 0) return;
+        this.audio.unlock();
+        this.fireLeftId = t.identifier;
+        this.fireLeftHeld = true;
+        fireLeft.classList.add("held");
+      },
+      { passive: false },
+    );
+    const fireLeftEnd = (e: TouchEvent) => {
+      if (this.fireLeftId < 0) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== this.fireLeftId) continue;
+        e.preventDefault();
+        this.fireLeftId = -1;
+        this.fireLeftHeld = false;
+        fireLeft.classList.remove("held");
+      }
+    };
+    window.addEventListener("touchend", fireLeftEnd, { passive: false });
+    window.addEventListener("touchcancel", fireLeftEnd, { passive: false });
+    fireLeft.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
+      e.preventDefault();
+      this.audio.unlock();
+      this.fireLeftHeld = true;
+      fireLeft.classList.add("held");
+    });
+    const fireLeftMouseUp = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      this.fireLeftHeld = false;
+      fireLeft.classList.remove("held");
+    };
+    fireLeft.addEventListener("pointerup", fireLeftMouseUp);
+    fireLeft.addEventListener("pointerleave", fireLeftMouseUp);
     $("btn-grenade").addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.audio.unlock();
@@ -1832,7 +1893,19 @@ export class Game {
       });
     };
     tap("btn-reload", () => this.reload());
-    tap("btn-view", () => this.toggleView());
+    // View toggle sits in the HUD tools row, clear of the joystick zones. Touch and pointer both bind, de-duplicated.
+    let lastViewTap = 0;
+    const viewTap = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = performance.now();
+      if (now - lastViewTap < 350) return;
+      lastViewTap = now;
+      this.audio.unlock();
+      this.toggleView();
+    };
+    $("btn-view").addEventListener("touchstart", viewTap, { passive: false });
+    $("btn-view").addEventListener("pointerdown", viewTap);
     tap("btn-ads", () => this.toggleAds());
     tap("btn-crouch", () => this.toggleCrouch());
     tap("btn-streak", () => this.useStreak());
@@ -1891,7 +1964,7 @@ export class Game {
     e.preventDefault();
     const st = kind === "stick" ? this.stick : this.aim;
     const t = e.changedTouches[0];
-    if (st.active || !t) return;
+    if (st.active || !t || this.mortarOverlay.visible) return;
     st.active = true;
     st.id = t.identifier;
     this.audio.unlock();
@@ -2190,7 +2263,7 @@ export class Game {
       this.mannedTurret.yaw = this.yaw;
       this.mannedTurret.model.head.rotation.y = this.yaw;
       this.mannedTurret.model.head.rotation.x = -this.pitch;
-      const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
+      const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
       // Movement, jump and crouch are locked; only the Action button / E leaves the turret.
@@ -2212,7 +2285,7 @@ export class Game {
       if (this.player.reload <= 0) this.finishReload();
     }
     const weapon = this.currentWeapon();
-    const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
+    const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
     if (wantsFire && this.player.reload <= 0) this.tryFire(this.player, weapon, true);
     this.tryPickup();
     if (this.actionQueued) {
@@ -2839,7 +2912,7 @@ export class Game {
       this.commanderRespawn = COMMANDER_RESPAWN;
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.commanderKills += 1;
-        this.award(50, "Commander down");
+        this.award(3, "Commander down", "kills");
       }
       this.announce("Enemy commander eliminated.");
     } else {
@@ -2849,7 +2922,8 @@ export class Game {
       );
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.botKills += 1;
-        this.award(8, "Eliminated");
+        // Bot kills pay 1 coin each, up to BOT_KILL_COIN_CAP in total.
+        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(1, "Eliminated", "kills");
       }
     }
   }
@@ -5185,7 +5259,7 @@ export class Game {
         }
         if (faction === "blue") {
           this.stats.captures += 1;
-          this.award(base.def.home ? 80 : 40, "Base captured");
+          this.award(base.def.home ? 6 : 3, "Base captured", "captures");
         }
         this.refreshLocks();
         this.resetBaseTurrets(base.def.id);
@@ -5329,6 +5403,9 @@ export class Game {
     this.mantle = null;
     this.mouseDown = false;
     this.fireHeld = false;
+    this.fireLeftHeld = false;
+    this.fireLeftId = -1;
+    $("btn-fire-left").classList.remove("held");
     this.endJoy("stick");
     const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
     pit.aimX = aim.x;
@@ -6516,7 +6593,12 @@ export class Game {
         this.log("end", `${won ? "Blue" : "Red"} captured the enemy headquarters. Match over. Score ${blue.total} to ${red.total}.`);
       }
     } else {
-      this.award(won ? 120 : 20, won ? "Victory" : "Defeat");
+      this.award(won ? 8 : 1, won ? "Victory" : "Defeat", "result");
+      if (won && this.time < MATCH_SECONDS) {
+        // Early Victory Time Bonus: proportional to the share of the 10-minute timer left.
+        const bonus = Math.round(EARLY_WIN_BONUS_MAX * (1 - this.time / MATCH_SECONDS));
+        if (bonus > 0) this.award(bonus, "Early victory", "timeBonus");
+      }
       writeSave(this.save);
       this.log("end", `${won ? "Blue" : "Red"} wins. Score ${blue.total} to ${red.total}.`);
     }
@@ -6587,11 +6669,15 @@ export class Game {
     return `${minutes}:${seconds.toString().padStart(2, "0")}`;
   }
 
-  private award(base: number, label: string): void {
+  /** Add match coins, enforcing the per-match cap. The coin-multiplier upgrade applies but cannot exceed the cap. */
+  private award(base: number, label: string, kind: keyof MatchStats["coinBreakdown"]): void {
     if (this.spectator()) return;
-    const amount = Math.round(base * coinMultiplier(this.save));
+    const wanted = Math.round(base * coinMultiplier(this.save));
+    const amount = Math.max(0, Math.min(wanted, MATCH_COIN_CAP - this.stats.coins));
+    if (amount <= 0) return;
     this.save.coins += amount;
     this.stats.coins += amount;
+    this.stats.coinBreakdown[kind] += amount;
     writeSave(this.save);
     this.floater(`+${amount} ${label}`);
   }
@@ -7087,7 +7173,6 @@ export class Game {
         : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
-    $("hud-coins").textContent = String(this.save.coins);
     $("match-clock").textContent = this.clockText();
     const blueScore = this.teamScore("blue", true);
     const redScore = this.teamScore("red", true);
@@ -7235,10 +7320,11 @@ export class Game {
     ctx.fillStyle = "rgba(10,14,18,0.85)";
     ctx.fillRect(0, 0, w, h);
     const scale = (w - 16) / (this.city.half * 2);
-    const tx = (x: number) => w / 2 + x * scale;
+    // True top-down view: world x -> -canvas x, world z -> -canvas y (Blue HQ at the bottom, left stays left).
+    const tx = (x: number) => w / 2 - x * scale;
     const tz = (z: number) => h / 2 - z * scale;
     ctx.fillStyle = "rgba(255,255,255,0.07)";
-    for (const r of this.city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
+    for (const r of this.city.roads) ctx.fillRect(tx(r.x + r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.strokeRect(6, 6, w - 12, h - 12);
     for (const base of this.bases) {
@@ -7299,9 +7385,9 @@ export class Game {
     if (this.player.alive) {
       ctx.save();
       ctx.translate(tx(this.player.x), tz(this.player.z));
-      // Forward is (sin yaw, cos yaw) in world x/z; the map's y axis is -z, so a clockwise canvas rotation by +yaw
-      // turns the triangle's tip (drawn pointing up) toward the facing direction.
-      ctx.rotate(this.spectator() ? this.player.yaw : this.yaw);
+      // Forward is (sin yaw, cos yaw); with x and z both negated on the canvas that is a rotation of -yaw, so
+      // turning left (yaw increases) turns the arrow counter-clockwise.
+      ctx.rotate(-(this.spectator() ? this.player.yaw : this.yaw));
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(0, -6);

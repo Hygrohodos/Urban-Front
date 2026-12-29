@@ -125,6 +125,7 @@ export class MortarOverlay {
   private readonly fireBtn = document.getElementById("mortar-fire") as HTMLButtonElement;
   private readonly exitBtn = document.getElementById("mortar-exit") as HTMLButtonElement;
   private dragging = false;
+  private touchId = -1;
   private pit: { x: number; z: number } | null = null;
   private maxRange = 1;
   private half = 62;
@@ -134,23 +135,66 @@ export class MortarOverlay {
 
   constructor() {
     const c = this.canvas;
+    const r = this.root;
+    // Native touch (non-passive) drives the reticle on phones; the whole overlay swallows touches so the HUD sticks
+    // underneath never see them. Tapping or dragging anywhere on the map aims. Mouse is a separate fallback.
+    const swallow = (e: TouchEvent) => {
+      if (this.visible) e.preventDefault();
+    };
+    r.addEventListener("touchstart", swallow, { passive: false });
+    r.addEventListener("touchmove", swallow, { passive: false });
+    r.addEventListener("touchend", swallow, { passive: false });
+    c.addEventListener(
+      "touchstart",
+      (e) => {
+        e.preventDefault();
+        const t = e.changedTouches[0];
+        if (!t || this.touchId >= 0) return;
+        this.touchId = t.identifier;
+        this.aimAt(t.clientX, t.clientY);
+      },
+      { passive: false },
+    );
+    const track = (end: boolean) => (e: TouchEvent) => {
+      if (this.touchId < 0) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== this.touchId) continue;
+        e.preventDefault();
+        if (end) this.touchId = -1;
+        else this.aimAt(t.clientX, t.clientY);
+      }
+    };
+    window.addEventListener("touchmove", track(false), { passive: false });
+    window.addEventListener("touchend", track(true), { passive: false });
+    window.addEventListener("touchcancel", track(true), { passive: false });
     c.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
       e.preventDefault();
       this.dragging = true;
-      c.setPointerCapture(e.pointerId);
-      this.aimFrom(e);
+      this.aimAt(e.clientX, e.clientY);
     });
-    c.addEventListener("pointermove", (e) => {
-      if (this.dragging) this.aimFrom(e);
+    window.addEventListener("pointermove", (e) => {
+      if (e.pointerType === "mouse" && this.dragging) this.aimAt(e.clientX, e.clientY);
     });
-    const stop = (e: PointerEvent) => {
-      this.dragging = false;
-      if (c.hasPointerCapture(e.pointerId)) c.releasePointerCapture(e.pointerId);
+    window.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "mouse") this.dragging = false;
+    });
+    // FIRE / EXIT respond to touch immediately, de-duplicated against the synthesized click.
+    const press = (btn: HTMLButtonElement, fn: () => void) => {
+      let last = 0;
+      const go = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const now = performance.now();
+        if (now - last < 350) return;
+        last = now;
+        if (!btn.disabled) fn();
+      };
+      btn.addEventListener("touchstart", go, { passive: false });
+      btn.addEventListener("click", go);
     };
-    c.addEventListener("pointerup", stop);
-    c.addEventListener("pointercancel", stop);
-    this.fireBtn.addEventListener("click", () => this.onFire());
-    this.exitBtn.addEventListener("click", () => this.onExit());
+    press(this.fireBtn, () => this.onFire());
+    press(this.exitBtn, () => this.onExit());
   }
 
   get visible(): boolean {
@@ -166,23 +210,24 @@ export class MortarOverlay {
 
   close(): void {
     this.dragging = false;
+    this.touchId = -1;
     this.root.classList.add("hidden");
   }
 
-  private worldFrom(e: PointerEvent): { x: number; z: number } {
+  private worldFrom(clientX: number, clientY: number): { x: number; z: number } {
     const rect = this.canvas.getBoundingClientRect();
-    const u = (e.clientX - rect.left) / rect.width;
-    const v = (e.clientY - rect.top) / rect.height;
+    const u = (clientX - rect.left) / rect.width;
+    const v = (clientY - rect.top) / rect.height;
     const span = this.span();
-    return { x: (u - 0.5) * span, z: (0.5 - v) * span };
+    return { x: (0.5 - u) * span, z: (0.5 - v) * span };
   }
 
   private span(): number {
     return this.half * 2 + 6;
   }
 
-  private aimFrom(e: PointerEvent): void {
-    const w = this.worldFrom(e);
+  private aimAt(clientX: number, clientY: number): void {
+    const w = this.worldFrom(clientX, clientY);
     this.onAim(w.x, w.z);
   }
 
@@ -212,17 +257,17 @@ export class MortarOverlay {
     if (!ctx) return;
     const size = this.canvas.width;
     const scale = size / this.span();
-    const tx = (x: number) => size / 2 + x * scale;
+    const tx = (x: number) => size / 2 - x * scale; // x mirrored: true top-down view, same as the minimap
     const tz = (z: number) => size / 2 - z * scale;
     ctx.clearRect(0, 0, size, size);
     ctx.fillStyle = "#1b2128";
     ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = "#2b3138";
-    ctx.fillRect(tx(-city.half), tz(city.half), city.half * 2 * scale, city.half * 2 * scale);
+    ctx.fillRect(tx(city.half), tz(city.half), city.half * 2 * scale, city.half * 2 * scale);
     ctx.fillStyle = "#4a525b";
-    for (const r of city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
+    for (const r of city.roads) ctx.fillRect(tx(r.x + r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.fillStyle = "#6b6258";
-    for (const s of city.shells) ctx.fillRect(tx(s.minX), tz(s.maxZ), (s.maxX - s.minX) * scale, (s.maxZ - s.minZ) * scale);
+    for (const s of city.shells) ctx.fillRect(tx(s.maxX), tz(s.maxZ), (s.maxX - s.minX) * scale, (s.maxZ - s.minZ) * scale);
     for (const b of city.smallBuildings) ctx.fillRect(tx(b.x) - 2, tz(b.z) - 2, 4, 4);
 
     for (const base of bases) {
@@ -247,7 +292,7 @@ export class MortarOverlay {
     if (facing) {
       ctx.save();
       ctx.translate(tx(facing.x), tz(facing.z));
-      ctx.rotate(facing.yaw);
+      ctx.rotate(-facing.yaw); // forward (sin,cos yaw) on the x/z-negated canvas
       ctx.fillStyle = "#ffffff";
       ctx.strokeStyle = "#0c1218";
       ctx.lineWidth = 1.5;
