@@ -1,0 +1,870 @@
+/**
+ * The mission simulation: player, squad bots, helicopters, doors/barricades, shooting, scoring.
+ * Pure TypeScript (no three.js) so the rules can be unit tested in node.
+ */
+import {
+  BARRICADE_HOLD_SECONDS,
+  CIV_SPEED,
+  DEFAULT_POPULATION,
+  MAX_ACTORS,
+  PLAYER_MAX_HP,
+  PLAYER_SPEED,
+  RULES,
+  ZOMBIE_REACH,
+  infectedPercent,
+  markerVisible,
+  missionResult,
+  reinforcementsFor,
+  type Difficulty,
+  type MissionResult,
+} from "../config";
+import { generateMap } from "../map/gen";
+import type { MapData } from "../map/types";
+import { World } from "../map/world";
+import { mulberry32 } from "../rng";
+import { WEAPONS } from "../../../src/data";
+import { Crowd, KIND_CIV, KIND_ZOMBIE, type Human, type SimEvent } from "./crowd";
+import {
+  GRAVITY,
+  NADE_BLAST,
+  NADE_DAMAGE,
+  NADE_FUSE_MIN,
+  NADE_FUSE_SPAN,
+  NADE_LIFT,
+  NADE_PITCH_LIFT,
+  NADE_THROW,
+  crateRefill,
+  currentWeapon,
+  makeGear,
+  resupply,
+  startReload,
+  switchWeapon,
+  tickGear,
+  type Gear,
+} from "./gear";
+import { Nav } from "./nav";
+
+export interface Controls {
+  /** Stick: +x right, +z forward, each -1..1. */
+  mx: number;
+  mz: number;
+  jump: boolean;
+  fire: boolean;
+  barricade: boolean;
+  /** Edge-triggered (true for one update): reload, cycle weapon, throw a grenade. */
+  reload?: boolean;
+  swap?: boolean;
+  grenade?: boolean;
+  /** Held: aim down sights, sprint, crouch (Urban Front's 1.55x / 0.55x movement multipliers). */
+  ads?: boolean;
+  sprint?: boolean;
+  crouch?: boolean;
+}
+
+export interface PlayerState extends Human {
+  yaw: number;
+  pitch: number;
+  vy: number;
+  hp: number;
+  grounded: boolean;
+  fireCd: number;
+  speed: number;
+  phase: number;
+  crouch: boolean;
+  /** Smoothed stick vector (Urban Front eases velocity instead of snapping it). */
+  mvx: number;
+  mvz: number;
+}
+
+export interface LiveGrenade {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+}
+
+/** Urban Front's ground/air acceleration constants (src/game.ts). */
+const ACCEL_GROUND = 13;
+const DECEL_GROUND = 17;
+const ACCEL_AIR = 3.2;
+const SPRINT_MULT = 1.55;
+const CROUCH_MULT = 0.55;
+const JUMP_SPEED = Math.sqrt(2 * 24 * 2);
+const CRATE_RESPAWN = 60;
+const CRATE_REACH = 1.6;
+
+export interface Bot extends Human {
+  slot: number;
+  hp: number;
+  yaw: number;
+  speed: number;
+  phase: number;
+  fireCd: number;
+  thinkT: number;
+  goalT: number;
+  /** Rope stage: bot slides down from the helicopter before it can act. */
+  roping: boolean;
+}
+
+export interface Heli {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  stage: "in" | "drop" | "out";
+  tx: number;
+  ty: number;
+  tz: number;
+  ox: number;
+  oz: number;
+  timer: number;
+  bot: Bot;
+  groundY: number;
+}
+
+export interface SimOptions {
+  difficulty: Difficulty;
+  population?: number;
+  seed?: number;
+  /** Pass a prebuilt map to skip regeneration (the map is shared, doors are reset). */
+  map?: MapData;
+  /** Test hook: zombies cannot see or bite the player, so a passive-player run measures the outbreak alone. */
+  ghostPlayer?: boolean;
+}
+
+/** Stand-in for the player when `ghostPlayer` is set: never a valid target. */
+const GHOST: Human = { x: 0, y: -100, z: 0, alive: false };
+
+export type Phase = "playing" | "won" | "lost";
+
+export const EYE = 1.6;
+export const EYE_CROUCH = 1.15;
+const PLAYER_R = 0.4;
+const PATIENT_ZERO_DELAY = 2.5;
+/** Squad bots shoot the service rifle, same damage as the player's. */
+const BOT_DAMAGE = WEAPONS.rifle.damage;
+
+export class Sim {
+  readonly map: MapData;
+  readonly world: World;
+  readonly nav: Nav;
+  readonly crowd: Crowd;
+  readonly difficulty: Difficulty;
+  readonly population: number;
+  readonly ghostPlayer: boolean;
+  player: PlayerState;
+  gear: Gear = makeGear();
+  grenades: LiveGrenade[] = [];
+  /** 0..1 aim-down-sights blend. */
+  ads = 0;
+  /** Sim time each ammo crate was last emptied (-Infinity = full). */
+  crateTaken: number[] = [];
+  bots: Bot[] = [];
+  helis: Heli[] = [];
+  time = 0;
+  phase: Phase = "playing";
+  result: MissionResult | null = null;
+  patientZeroSpawned = false;
+  reinforcementsCalled = 0;
+  barricadeDoor = -1;
+  barricadeProgress = 0;
+  lossReason = "";
+  events: SimEvent[] = [];
+  private rnd: () => number;
+  private out = { x: 0, z: 0 };
+
+  constructor(opts: SimOptions) {
+    this.difficulty = opts.difficulty;
+    this.ghostPlayer = !!opts.ghostPlayer;
+    this.population = Math.max(0, Math.min(MAX_ACTORS - 8, opts.population ?? DEFAULT_POPULATION));
+    const seed = opts.seed ?? 1;
+    this.rnd = mulberry32(seed * 7919 + 13);
+    this.map = opts.map ?? generateMap();
+    for (const d of this.map.doors) {
+      d.openT = 0;
+      d.openTarget = 0;
+      d.barricadeHp = 0;
+      d.barricadeProgress = 0;
+      d.shutHp = 0;
+      d.lastUse = -99;
+    }
+    this.world = new World(this.map);
+    this.nav = new Nav(this.world);
+    this.crowd = new Crowd(this.world, this.nav, this.difficulty, MAX_ACTORS, seed);
+    this.crowd.hooks.bite = (target, zombie) => this.onBite(target, zombie);
+    const sp = this.map.playerSpawn;
+    this.player = {
+      x: sp.x,
+      y: 0,
+      z: sp.z,
+      yaw: 0,
+      pitch: 0,
+      vy: 0,
+      hp: PLAYER_MAX_HP,
+      alive: true,
+      grounded: true,
+      fireCd: 0,
+      speed: 0,
+      phase: 0,
+      crouch: false,
+      mvx: 0,
+      mvz: 0,
+    };
+    this.crateTaken = this.map.ammoCrates.map(() => -Infinity);
+    this.crowd.spawnCivilians(this.population);
+  }
+
+  // ------------------------------------------------------------ derived stats
+
+  get infectedPct(): number {
+    return infectedPercent(this.crowd.everInfected, this.population);
+  }
+  get zombies(): number {
+    return this.crowd.zombies;
+  }
+  get civilians(): number {
+    return this.crowd.civAlive;
+  }
+  get squadAlive(): number {
+    return this.bots.filter((b) => b.alive || b.roping).length;
+  }
+
+  drainEvents(): SimEvent[] {
+    const e = this.crowd.events.concat(this.events);
+    this.crowd.events = [];
+    this.events = [];
+    return e;
+  }
+
+  /** Zombies that should currently carry a red ping, given the difficulty. */
+  pingedZombies(): number[] {
+    const out: number[] = [];
+    const c = this.crowd;
+    if (RULES[this.difficulty].markers === "none") return out;
+    for (let i = 0; i < c.count; i++) {
+      if (c.kind[i] !== KIND_ZOMBIE) continue;
+      const d = Math.hypot(c.x[i] - this.player.x, c.z[i] - this.player.z);
+      if (markerVisible(this.difficulty, d, this.map.size)) out.push(i);
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------ main update
+
+  update(dt: number, ctl: Controls): void {
+    if (this.phase !== "playing") return;
+    dt = Math.min(dt, 0.05);
+    this.time += dt;
+    this.updatePlayer(dt, ctl);
+    this.world.updateDoors(dt, this.time);
+    if (!this.patientZeroSpawned && this.time >= PATIENT_ZERO_DELAY) {
+      this.patientZeroSpawned = this.crowd.spawnPatientZero(this.player.x, this.player.z) >= 0 || this.population === 0;
+    }
+    this.crowd.update(dt, this.time, this.ghostPlayer ? GHOST : this.player, this.bots);
+    this.updateBots(dt);
+    this.updateReinforcements();
+    this.updateHelis(dt);
+    if (this.player.hp <= 0 || !this.player.alive) this.finish(false);
+    else if (this.patientZeroSpawned && this.crowd.zombies === 0) this.finish(true);
+  }
+
+  private finish(survived: boolean): void {
+    this.phase = survived ? "won" : "lost";
+    this.result = missionResult(survived, this.population, this.crowd.everInfected, this.crowd.civKilled, this.time);
+  }
+
+  /** Test/debug helper: end the mission with the current numbers. */
+  forceFinish(survived: boolean): MissionResult {
+    this.finish(survived);
+    return this.result!;
+  }
+
+  // ------------------------------------------------------------ player
+
+  private updatePlayer(dt: number, ctl: Controls): void {
+    const p = this.player;
+    if (!p.alive) return;
+    const sy = Math.sin(p.yaw);
+    const cy = Math.cos(p.yaw);
+    p.crouch = !!ctl.crouch;
+    this.ads += ((ctl.ads ? 1 : 0) - this.ads) * Math.min(1, 12 * dt);
+    // Urban Front eases the input vector instead of snapping velocity.
+    const inLen = Math.hypot(ctl.mx, ctl.mz);
+    const tx = inLen > 1 ? ctl.mx / inLen : ctl.mx;
+    const tz = inLen > 1 ? ctl.mz / inLen : ctl.mz;
+    const want = Math.hypot(tx, tz);
+    const have = Math.hypot(p.mvx, p.mvz);
+    const rate = !p.grounded ? ACCEL_AIR : want > have ? ACCEL_GROUND : DECEL_GROUND;
+    const k = Math.min(1, rate * dt);
+    p.mvx += (tx - p.mvx) * k;
+    p.mvz += (tz - p.mvz) * k;
+    if (Math.hypot(p.mvx, p.mvz) < 0.01 && want < 0.01) p.mvx = p.mvz = 0;
+    const sprint = !!ctl.sprint && !p.crouch && ctl.mz > 0.3 && this.ads < 0.3;
+    const pace = PLAYER_SPEED * (sprint ? SPRINT_MULT : 1) * (p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92);
+    // yaw 0 faces -z; forward = (-sin, -cos).
+    const wx = (p.mvx * cy - p.mvz * sy) * pace;
+    const wz = (-p.mvx * sy - p.mvz * cy) * pace;
+    this.world.moveCircle(p.x, p.z, p.y, wx * dt, wz * dt, PLAYER_R, this.out);
+    p.x = Math.max(-199, Math.min(199, this.out.x));
+    p.z = Math.max(-199, Math.min(199, this.out.z));
+    p.speed = Math.hypot(wx, wz);
+    p.phase += p.speed * dt * 1.6;
+    const gy = this.world.groundY(p.x, p.z, p.y, 0.6);
+    if (p.grounded) {
+      if (gy >= p.y - 0.5) {
+        p.y = gy;
+        if (ctl.jump) {
+          p.vy = JUMP_SPEED;
+          p.grounded = false;
+        }
+      } else p.grounded = false;
+    }
+    if (!p.grounded) {
+      p.vy -= GRAVITY * dt;
+      p.y += p.vy * dt;
+      if (p.y <= gy && p.vy <= 0) {
+        p.y = gy;
+        p.vy = 0;
+        p.grounded = true;
+      }
+    }
+    // Doors open for the player.
+    let nearest = -1;
+    let nd = 2.4;
+    for (const di of this.world.doorsNear(p.x, p.z)) {
+      const d = this.map.doors[di];
+      if (Math.abs(d.y - p.y) > 1.4) continue;
+      const dist = Math.hypot(d.x - p.x, d.z - p.z);
+      if (dist < 1.7 && d.barricadeHp <= 0) {
+        d.openTarget = 1;
+        d.lastUse = this.time;
+        d.shutHp = 0;
+      }
+      if (dist < nd && d.barricadeHp <= 0) {
+        nd = dist;
+        nearest = di;
+      }
+    }
+    // Barricade: hold to build.
+    if (ctl.barricade && nearest >= 0) {
+      if (this.barricadeDoor !== nearest) {
+        this.barricadeDoor = nearest;
+        this.barricadeProgress = 0;
+      }
+      this.barricadeProgress += dt / BARRICADE_HOLD_SECONDS;
+      const d = this.map.doors[nearest];
+      d.openTarget = 0;
+      d.lastUse = this.time;
+      d.barricadeProgress = this.barricadeProgress;
+      if (this.barricadeProgress >= 1) {
+        this.crowd.setBarricade(nearest);
+        this.barricadeProgress = 0;
+        this.barricadeDoor = -1;
+      }
+    } else {
+      if (this.barricadeDoor >= 0) this.map.doors[this.barricadeDoor].barricadeProgress = 0;
+      this.barricadeDoor = nearest >= 0 && !ctl.barricade ? nearest : -1;
+      this.barricadeProgress = 0;
+    }
+    this.updateWeapons(dt, ctl);
+    this.updateCrates();
+  }
+
+  /** Urban Front's weapon rules: magazines, reloads, rate of fire, burst, damage, spread, switching and grenades. */
+  private updateWeapons(dt: number, ctl: Controls): void {
+    const g = this.gear;
+    const p = this.player;
+    if (ctl.swap) switchWeapon(g);
+    if (ctl.reload && startReload(g)) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
+    const t = tickGear(g, dt, !!ctl.fire);
+    p.fireCd = g.cooldown;
+    if (t.dry) this.events.push({ type: "dry", x: p.x, y: p.y, z: p.z });
+    if (t.reloaded) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
+    if (t.shots > 0) this.firePlayer();
+    if (ctl.grenade) this.throwGrenade();
+    this.updateGrenades(dt);
+  }
+
+  private eyeHeight(): number {
+    return this.player.crouch ? EYE_CROUCH : EYE;
+  }
+
+  throwGrenade(): boolean {
+    const p = this.player;
+    const g = this.gear;
+    if (!p.alive || g.grenades <= 0) return false;
+    g.grenades -= 1;
+    const cp = Math.cos(p.pitch);
+    const dx = -Math.sin(p.yaw) * cp;
+    const dy = Math.sin(p.pitch);
+    const dz = -Math.cos(p.yaw) * cp;
+    this.grenades.push({
+      x: p.x + dx * 0.7,
+      y: p.y + 1.35,
+      z: p.z + dz * 0.7,
+      vx: dx * NADE_THROW,
+      vy: dy * NADE_PITCH_LIFT + NADE_LIFT,
+      vz: dz * NADE_THROW,
+      fuse: NADE_FUSE_MIN + this.rnd() * NADE_FUSE_SPAN,
+    });
+    this.events.push({ type: "throw", x: p.x, y: p.y, z: p.z });
+    return true;
+  }
+
+  private updateGrenades(dt: number): void {
+    const out = this.out;
+    for (const n of this.grenades) {
+      n.fuse -= dt;
+      n.vy -= 18 * dt;
+      // Horizontal: slide along walls, bounce off them.
+      this.world.moveCircle(n.x, n.z, n.y, n.vx * dt, n.vz * dt, 0.19, out);
+      if (Math.abs(out.x - n.x - n.vx * dt) > 1e-4) n.vx *= -0.4;
+      if (Math.abs(out.z - n.z - n.vz * dt) > 1e-4) n.vz *= -0.4;
+      n.x = out.x;
+      n.z = out.z;
+      n.y += n.vy * dt;
+      const gy = this.world.groundY(n.x, n.z, n.y, 0.6) + 0.19;
+      if (n.y <= gy) {
+        n.y = gy;
+        if (n.vy < 0) n.vy *= -0.4;
+        if (Math.abs(n.vy) < 1) n.vy = 0;
+        n.vx *= 0.82;
+        n.vz *= 0.82;
+      }
+    }
+    for (const n of this.grenades) if (n.fuse <= 0) this.blast(n.x, n.y, n.z);
+    this.grenades = this.grenades.filter((n) => n.fuse > 0);
+  }
+
+  /** Grenade blast: kills zombies (and any civilian caught in it, which counts as friendly fire). */
+  blast(x: number, y: number, z: number): void {
+    const c = this.crowd;
+    this.events.push({ type: "blast", x, y, z });
+    c.hearNoise(x, y, z, 45);
+    for (let i = 0; i < c.count; i++) {
+      const k = c.kind[i];
+      if (k !== KIND_ZOMBIE && k !== KIND_CIV) continue;
+      const d = Math.hypot(c.x[i] - x, c.z[i] - z);
+      if (d > NADE_BLAST || Math.abs(c.y[i] + 1 - y) > 3) continue;
+      if (!this.world.los(x, y + 0.4, z, c.x[i], c.y[i] + 1, c.z[i])) continue;
+      c.damage(i, NADE_DAMAGE * (1 - 0.6 * (d / NADE_BLAST)));
+    }
+    const p = this.player;
+    const dp = Math.hypot(p.x - x, p.z - z);
+    if (p.alive && dp < NADE_BLAST && Math.abs(p.y + 1 - y) < 3 && this.world.los(x, y + 0.4, z, p.x, p.y + 1, p.z)) {
+      p.hp -= 60 * (1 - dp / NADE_BLAST);
+      if (p.hp <= 0) {
+        p.alive = false;
+        this.lossReason = "You were caught in your own blast.";
+      }
+    }
+  }
+
+  /** Walk over an ammo crate to refill every weapon (crates respawn after a while). */
+  private updateCrates(): void {
+    const p = this.player;
+    const crates = this.map.ammoCrates;
+    for (let i = 0; i < crates.length; i++) {
+      const cr = crates[i];
+      if (this.time - this.crateTaken[i] < CRATE_RESPAWN) continue;
+      if (Math.abs(cr.y - p.y) > 1.5 || Math.hypot(cr.x - p.x, cr.z - p.z) > CRATE_REACH) continue;
+      this.crateTaken[i] = this.time;
+      crateRefill(this.gear);
+      this.events.push({ type: "ammo", x: cr.x, y: cr.y, z: cr.z });
+    }
+  }
+
+  /** True while crate `i` is available to pick up. */
+  crateReady(i: number): boolean {
+    return this.time - this.crateTaken[i] >= CRATE_RESPAWN;
+  }
+
+  /** A door the player could barricade right now (for the HUD button), or -1. */
+  get barricadeCandidate(): number {
+    return this.barricadeDoor;
+  }
+
+  private firePlayer(): void {
+    const p = this.player;
+    const w = currentWeapon(this.gear);
+    const def = WEAPONS[w.id];
+    const cp = Math.cos(p.pitch);
+    const dx = -Math.sin(p.yaw) * cp;
+    const dy = Math.sin(p.pitch);
+    const dz = -Math.cos(p.yaw) * cp;
+    // Aim down sights tightens the spread by 55%, as in Urban Front.
+    const spread = def.spread * (1 - 0.55 * this.ads) * (p.crouch ? 0.8 : 1);
+    const eye = p.y + this.eyeHeight();
+    for (let i = 0; i < def.pellets; i++) this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
+    this.events.push({ type: "shot", x: p.x, y: eye, z: p.z, weapon: w.id });
+    this.crowd.hearNoise(p.x, p.y, p.z, 38);
+  }
+
+  /** Fire one hitscan round. Returns the actor index hit (or -1). */
+  shoot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, spread: number, byPlayer: boolean, damage = BOT_DAMAGE, range = 70): number {
+    void byPlayer;
+    const sx = dx + (this.rnd() - 0.5) * spread * 2;
+    const sy = dy + (this.rnd() - 0.5) * spread * 2;
+    const sz = dz + (this.rnd() - 0.5) * spread * 2;
+    const l = Math.hypot(sx, sy, sz);
+    const hit = this.crowd.raycast(ox, oy, oz, sx / l, sy / l, sz / l, range);
+    if (hit) {
+      this.crowd.damage(hit.index, damage);
+      return hit.index;
+    }
+    return -1;
+  }
+
+  private onBite(target: number, zombie: number): void {
+    const dmg = RULES[this.difficulty].zombieDamage;
+    void zombie;
+    if (target === -1) {
+      if (!this.player.alive) return;
+      if (dmg === Infinity) {
+        this.player.hp = 0;
+        this.player.alive = false;
+        this.lossReason = "You were bitten and turned.";
+      } else {
+        this.player.hp -= dmg;
+        if (this.player.hp <= 0) {
+          this.player.alive = false;
+          this.lossReason = "You were overwhelmed.";
+        }
+      }
+      return;
+    }
+    const bot = this.bots[-2 - target];
+    if (!bot || !bot.alive) return;
+    if (dmg === Infinity) {
+      bot.alive = false;
+      this.crowd.removeBot(bot.slot);
+      // The bitten bot turns on the spot.
+      const zi = this.crowd.spawnZombieAt(bot.x, bot.y, bot.z);
+      void zi;
+    } else {
+      bot.hp -= dmg;
+      if (bot.hp <= 0) {
+        bot.alive = false;
+        this.crowd.removeBot(bot.slot);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ reinforcements
+
+  /** Bots called so far (one per 20% of the population infected, max 4). */
+  get reinforcementsDue(): number {
+    return reinforcementsFor(this.infectedPct);
+  }
+
+  private updateReinforcements(): void {
+    while (this.reinforcementsCalled < this.reinforcementsDue) {
+      this.reinforcementsCalled++;
+      this.callHelicopter();
+    }
+  }
+
+  /** Where a bot should be dropped: beside the player outside, or on the roof of the building the player is in. */
+  dropPoint(): { x: number; y: number; z: number; roof: boolean } {
+    const p = this.player;
+    const b = this.world.buildingAt(p.x, p.z);
+    if (b && p.y < b.floors * b.levelHeight - 0.5) {
+      return { x: b.ropePoint.x, y: b.floors * b.levelHeight, z: b.ropePoint.z, roof: true };
+    }
+    for (let t = 0; t < 40; t++) {
+      const a = this.rnd() * Math.PI * 2;
+      const r = 7 + this.rnd() * 8;
+      const x = p.x + Math.cos(a) * r;
+      const z = p.z + Math.sin(a) * r;
+      if (!this.world.inBounds(x, z) || this.world.buildingAt(x, z) || this.world.hits(x, z, p.y, 0.6)) continue;
+      return { x, y: this.world.groundY(x, z, p.y, 0.6), z, roof: false };
+    }
+    return { x: p.x + 3, y: p.y, z: p.z, roof: false };
+  }
+
+  private callHelicopter(): void {
+    const d = this.dropPoint();
+    const edge = Math.floor(this.rnd() * 4);
+    const ox = edge === 0 ? -260 : edge === 1 ? 260 : (this.rnd() - 0.5) * 400;
+    const oz = edge === 2 ? -260 : edge === 3 ? 260 : (this.rnd() - 0.5) * 400;
+    const hover = d.y + 14;
+    const slot = this.crowd.addBot(d.x, d.y, d.z);
+    const bot: Bot = {
+      slot,
+      x: d.x,
+      y: hover,
+      z: d.z,
+      alive: false,
+      hp: 100,
+      yaw: 0,
+      speed: 0,
+      phase: 0,
+      fireCd: 0,
+      thinkT: 0,
+      goalT: 0,
+      roping: true,
+    };
+    this.bots.push(bot);
+    this.helis.push({
+      x: ox,
+      y: hover + 10,
+      z: oz,
+      yaw: 0,
+      stage: "in",
+      tx: d.x,
+      ty: hover,
+      tz: d.z,
+      ox: -ox,
+      oz: -oz,
+      timer: 0,
+      bot,
+      groundY: d.y,
+    });
+  }
+
+  private updateHelis(dt: number): void {
+    for (const h of this.helis) {
+      if (h.stage === "in") {
+        const dx = h.tx - h.x;
+        const dz = h.tz - h.z;
+        const dy = h.ty - h.y;
+        const d = Math.hypot(dx, dz);
+        const s = Math.min(d, 45 * dt);
+        if (d > 0.01) {
+          h.x += (dx / d) * s;
+          h.z += (dz / d) * s;
+          h.yaw = Math.atan2(dx, dz);
+        }
+        h.y += Math.max(-8 * dt, Math.min(8 * dt, dy));
+        if (d < 1.5) {
+          h.stage = "drop";
+          h.timer = 0;
+        }
+      } else if (h.stage === "drop") {
+        h.timer += dt;
+        // Fast-rope: the bot slides down in ~2.2 s.
+        const t = Math.min(1, h.timer / 2.2);
+        h.bot.x = h.tx;
+        h.bot.z = h.tz;
+        h.bot.y = h.ty + (h.groundY - h.ty) * t;
+        if (t >= 1) {
+          h.bot.y = h.groundY;
+          h.bot.roping = false;
+          h.bot.alive = true;
+          // The squad brings ammo: a full refill for the player as each team lands.
+          resupply(this.gear);
+          this.events.push({ type: "resupply", x: h.bot.x, y: h.bot.y, z: h.bot.z });
+          const c = this.crowd;
+          c.x[h.bot.slot] = h.bot.x;
+          c.y[h.bot.slot] = h.bot.y;
+          c.z[h.bot.slot] = h.bot.z;
+          c.lastNode[h.bot.slot] = this.nav.nearestNode(h.bot.x, h.bot.y, h.bot.z);
+          h.stage = "out";
+          h.timer = 0;
+        }
+      } else {
+        h.timer += dt;
+        const dx = h.ox - h.x;
+        const dz = h.oz - h.z;
+        const d = Math.hypot(dx, dz) || 1;
+        h.x += (dx / d) * 50 * dt;
+        h.z += (dz / d) * 50 * dt;
+        h.y += 4 * dt;
+        h.yaw = Math.atan2(dx, dz);
+      }
+    }
+    this.helis = this.helis.filter((h) => !(h.stage === "out" && h.timer > 8));
+  }
+
+  // ------------------------------------------------------------ squad AI
+
+  private updateBots(dt: number): void {
+    const c = this.crowd;
+    for (const b of this.bots) {
+      if (!b.alive) continue;
+      const i = b.slot;
+      b.fireCd -= dt;
+      b.thinkT -= dt;
+      b.goalT -= dt;
+      this.botAct(b, dt);
+      b.x = c.x[i];
+      b.y = c.y[i];
+      b.z = c.z[i];
+      b.yaw = c.yaw[i];
+      b.speed = c.speed[i];
+      b.phase = c.phase[i];
+    }
+  }
+
+  private botAct(b: Bot, dt: number): void {
+    const c = this.crowd;
+    const i = b.slot;
+    const mode = RULES[this.difficulty].squad;
+    const p = this.player;
+    const bx = c.x[i];
+    const by = c.y[i];
+    const bz = c.z[i];
+    const dPlayer = Math.hypot(p.x - bx, p.z - bz);
+    // Pick a target: nearest visible zombie, ranked by the squad's doctrine.
+    let tgt = -1;
+    let best = Infinity;
+    for (let j = 0; j < c.count; j++) {
+      if (c.kind[j] !== KIND_ZOMBIE) continue;
+      const d = Math.hypot(c.x[j] - bx, c.z[j] - bz);
+      if (d > 28 || Math.abs(c.y[j] - by) > 2.5) continue;
+      let score = d;
+      if (mode === "tactical") {
+        const civ = c.nearest(KIND_CIV, c.x[j], c.y[j], c.z[j], 12);
+        score = (civ >= 0 ? Math.hypot(c.x[civ] - c.x[j], c.z[civ] - c.z[j]) : 20) + d * 0.1;
+      } else if (mode === "elite") {
+        // Cover: whoever is closest to a teammate (or a civilian) is the priority.
+        let threat = Math.hypot(c.x[j] - p.x, c.z[j] - p.z);
+        for (const o of this.bots) if (o !== b && o.alive) threat = Math.min(threat, Math.hypot(c.x[j] - o.x, c.z[j] - o.z));
+        const civ = c.nearest(KIND_CIV, c.x[j], c.y[j], c.z[j], 8);
+        score = threat + d * 0.2 - (civ >= 0 ? 6 : 0);
+      }
+      if (score < best && this.world.los(bx, by + 1.5, bz, c.x[j], c.y[j] + 1.5, c.z[j])) {
+        best = score;
+        tgt = j;
+      }
+    }
+    const aimed = tgt >= 0;
+    if (aimed) {
+      const tx = c.x[tgt];
+      const ty = c.y[tgt] + 1.1;
+      const tz = c.z[tgt];
+      c.yaw[i] = Math.atan2(tx - bx, tz - bz);
+      const dx = tx - bx;
+      const dy = ty - (by + 1.5);
+      const dz = tz - bz;
+      const l = Math.hypot(dx, dy, dz);
+      if (b.fireCd <= 0) {
+        let ok = true;
+        if (mode !== "follow") {
+          // Never fire through a civilian.
+          const hit = c.raycast(bx, by + 1.5, bz, dx / l, dy / l, dz / l, l + 0.5);
+          ok = !!hit && hit.index === tgt;
+        }
+        if (ok) {
+          b.fireCd = 0.4;
+          const spread = mode === "follow" ? 0.05 : mode === "tactical" ? 0.03 : 0.015;
+          this.shoot(bx, by + 1.5, bz, dx / l, dy / l, dz / l, spread, false, BOT_DAMAGE, WEAPONS.rifle.range);
+          this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz });
+          this.crowd.hearNoise(bx, by, bz, 30);
+        }
+      }
+    }
+    // Movement.
+    const speed = CIV_SPEED * 2.0;
+    let gx = p.x;
+    let gz = p.z;
+    let hold = false;
+    const nearZ = c.nearest(KIND_ZOMBIE, bx, by, bz, 8);
+    if (mode === "follow") {
+      hold = dPlayer < 4;
+    } else {
+      if (nearZ >= 0) {
+        // Keep distance: back off away from the closest zombie, preferring open ground (never cornered on Hard).
+        let ax = bx - c.x[nearZ];
+        let az = bz - c.z[nearZ];
+        const al = Math.hypot(ax, az) || 1;
+        ax /= al;
+        az /= al;
+        if (mode === "elite") {
+          let bestDir = 0;
+          let bestScore = -Infinity;
+          for (let k = 0; k < 8; k++) {
+            const a = (k / 8) * Math.PI * 2;
+            const dx = Math.cos(a);
+            const dz = Math.sin(a);
+            const open = this.world.rayDistance(bx, by + 0.8, bz, dx, 0, dz, 10);
+            const away = dx * ax + dz * az;
+            const sc = open * 0.5 + away * 8;
+            if (sc > bestScore) {
+              bestScore = sc;
+              bestDir = a;
+            }
+          }
+          ax = Math.cos(bestDir);
+          az = Math.sin(bestDir);
+        }
+        gx = bx + ax * 6;
+        gz = bz + az * 6;
+        c.moveDirect(i, dt, speed, gx, gz, false);
+        return;
+      }
+      hold = dPlayer < 7;
+      if (mode === "elite") {
+        // Spacing from the player and other bots.
+        let sx = 0;
+        let sz = 0;
+        const others: Human[] = [p, ...this.bots.filter((o) => o !== b && o.alive)];
+        for (const o of others) {
+          const dx = bx - o.x;
+          const dz = bz - o.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 4.5 && d > 0.01) {
+            sx += (dx / d) * (4.5 - d);
+            sz += (dz / d) * (4.5 - d);
+          }
+        }
+        if (sx || sz) {
+          c.moveDirect(i, dt, speed * 0.6, bx + sx, bz + sz, false);
+          return;
+        }
+        // Escort: stay near survivors close to the player when there are any.
+        const civ = c.nearest(KIND_CIV, p.x, p.y, p.z, 25);
+        if (civ >= 0 && !aimed) {
+          gx = c.x[civ];
+          gz = c.z[civ];
+          hold = Math.hypot(gx - bx, gz - bz) < 5;
+        }
+      }
+    }
+    if (hold) {
+      c.speed[i] = 0;
+      return;
+    }
+    // Walk to the goal: directly when in line of sight on the same level, otherwise via the nav graph.
+    const dGoal = Math.hypot(gx - bx, gz - bz);
+    const sameLevel = Math.abs(p.y - by) < 1.8;
+    if (sameLevel && dGoal < 30 && this.world.los(bx, by + 1, bz, gx, by + 1, gz)) {
+      c.clearPath(i);
+      c.moveDirect(i, dt, speed, gx, gz, false);
+      if (c.stuck[i] > 0.5) this.botRepath(b, gx, p.y, gz);
+    } else {
+      if (!c.path[i] && c.reqDest[i] < 0 && b.goalT <= 0) {
+        b.goalT = 1.2;
+        this.botRepath(b, gx, p.y, gz);
+      }
+      if (c.path[i]) {
+        const r = c.moveAlongPath(i, dt, speed, true, false);
+        if (r === "arrived" || r === "blocked") c.clearPath(i);
+      } else c.speed[i] = 0;
+    }
+  }
+
+  private botRepath(b: Bot, x: number, y: number, z: number): void {
+    this.crowd.requestPath(b.slot, this.nav.nearestNode(x, y, z));
+    b.goalT = 1.2;
+  }
+
+  // ------------------------------------------------------------ debug helpers
+
+  /** Nearest zombie to the player (for HUD hints / tests). */
+  nearestZombieDistance(): number {
+    const c = this.crowd;
+    let best = Infinity;
+    for (let i = 0; i < c.count; i++) {
+      if (c.kind[i] !== KIND_ZOMBIE) continue;
+      best = Math.min(best, Math.hypot(c.x[i] - this.player.x, c.z[i] - this.player.z));
+    }
+    return best;
+  }
+
+  /** Max bite reach, exported for the renderer's attack animation. */
+  static readonly REACH = ZOMBIE_REACH;
+}

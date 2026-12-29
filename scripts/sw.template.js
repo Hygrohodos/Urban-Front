@@ -28,6 +28,8 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   if (new URL(req.url).origin !== self.location.origin) return;
+  // Zombie Response Team lives under zrt/ with its own service worker and caches; never answer (or cache) for it here.
+  if (new URL(req.url).pathname.startsWith(new URL("./zrt/", self.registration.scope).pathname)) return;
   if (req.mode === "navigate") {
     // Network-first HTML so new deploys show up; fall back to the cached shell offline.
     const shell = new URL("./index.html", self.registration.scope).href;
