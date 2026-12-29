@@ -26,7 +26,7 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
@@ -288,6 +288,11 @@ interface KillCam {
   z: number;
   yaw: number;
   pitch: number;
+  /** Killed by a grenade, rocket, car or propane blast: the replay looks from the thrower toward the impact. */
+  explosive: boolean;
+  /** Weapon shown as the killer's viewmodel during the replay (null for turrets and explosives). */
+  gun: WeaponId | null;
+  gunFlash: boolean;
 }
 
 interface ReplayUnit {
@@ -552,6 +557,7 @@ export class Game {
   private stats: MatchStats = emptyStats();
   private viewmodel = makeViewmodel();
   private viewFlash = 0;
+  private lastDry = -9;
   private sky: THREE.Mesh;
   private onEnd: (stats: MatchStats, save: SaveData) => void;
   private bound = false;
@@ -783,6 +789,8 @@ export class Game {
       if (this.player.reload > 0) return false;
       const w = this.currentWeapon();
       if (w.mag <= 0) return false;
+      // Scoped in with the sniper rifle: the player lines up and fires every shot manually.
+      if (w.id === "sniper" && this.ads) return false;
       range = WEAPONS[w.id].range;
     }
     const cam = this.camera.position;
@@ -2188,6 +2196,8 @@ export class Game {
         sprint: isPlayer && this.sprinting,
         aim: aimed ? 1 : 0.45,
         reloading: a.reload > 0,
+        weapon: isPlayer ? this.currentWeapon().id : a.weapon,
+        reloadFrac: a.reload > 0 ? 1 - a.reload / Math.max(0.2, WEAPONS[isPlayer ? this.currentWeapon().id : a.weapon].reload) : 0,
       });
       if (isPlayer && !a.alive && this.firstPerson) a.model.root.visible = false;
     }
@@ -2381,7 +2391,13 @@ export class Game {
       if (this.time < gate.until) return;
     }
     if (state && state.mag <= 0) {
-      if (fromPlayer) this.reload();
+      if (fromPlayer) {
+        if (this.time - this.lastDry > 0.3) {
+          this.lastDry = this.time;
+          this.audio.dry();
+        }
+        this.reload();
+      }
       return;
     }
     if (!state && actor.mag <= 0) {
@@ -7056,6 +7072,9 @@ export class Game {
       z: this.player.z,
       yaw: Number.isFinite(this.yaw) ? this.yaw : 0,
       pitch: Number.isFinite(this.pitch) ? this.pitch : 0,
+      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar"].includes(weaponKey),
+      gun: null,
+      gunFlash: false,
     };
     this.recordReplay();
   }
@@ -7117,14 +7136,24 @@ export class Game {
     const delta = end.clone().sub(start);
     const length = delta.length();
     if (length < 0.08) return;
+    // Replay tracers are fatter, fully opaque and live longer than live ones so the lethal shot reads clearly.
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.012, length, 5, 1, true),
-      new THREE.MeshBasicMaterial({ color: shot.color, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.CylinderGeometry(0.045, 0.03, length, 6, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xfff2b0, transparent: true, opacity: 1, depthWrite: false, fog: false }),
     );
     mesh.position.copy(start).add(end).multiplyScalar(0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     this.scene.add(mesh);
-    this.replayFx.push({ mesh, until: shot.t + 0.16 });
+    this.replayFx.push({ mesh, until: shot.t + 0.32 });
+    // Muzzle flash at the start and an impact spark at the end of the beam.
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false }));
+    flash.position.copy(start);
+    this.scene.add(flash);
+    this.replayFx.push({ mesh: flash, until: shot.t + 0.1 });
+    const spark = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd070, transparent: true, opacity: 0.95, fog: false }));
+    spark.position.copy(end);
+    this.scene.add(spark);
+    this.replayFx.push({ mesh: spark, until: shot.t + 0.28 });
   }
 
   private spawnReplayBlast(blast: ReplayBlast): void {
@@ -7266,6 +7295,27 @@ export class Game {
       yaw = turretPose?.yaw ?? killer.yaw;
       pitch = turretPose?.pitch ?? killer.pitch;
       chase = false;
+      const playTime = Math.min(this.killCam.clipEnd, this.killCam.clipStart + Math.max(0, this.time - this.killCam.deathAt));
+      if (this.killCam.explosive) {
+        // Grenade / rocket / propane kills: look from the thrower toward the blast that killed the player.
+        let best: ReplayBlast | null = null;
+        for (const blast of this.replayBlasts) {
+          if (blast.t < this.killCam.deathAt - 1.5 || blast.t > this.killCam.deathAt + 0.3) continue;
+          const d = Math.hypot(blast.x - this.player.x, blast.z - this.player.z);
+          if (!best || d < Math.hypot(best.x - this.player.x, best.z - this.player.z)) best = blast;
+        }
+        if (best) {
+          const dx = best.x - x;
+          const dz = best.z - z;
+          const dy = best.y + 0.6 - y;
+          yaw = Math.atan2(dx, dz);
+          pitch = Math.atan2(dy, Math.hypot(dx, dz));
+        }
+      }
+      // Show the killer's own weapon as a first-person viewmodel, firing in time with the recorded shots.
+      const killerActor = this.actorById(killerId!);
+      this.killCam.gun = turretPose || this.killCam.explosive || !killerActor ? null : killerActor.weapon;
+      this.killCam.gunFlash = this.replayShots.some((s) => s.t <= playTime && playTime - s.t < 0.08 && Math.hypot(s.ax - x, s.az - z) < 2.5);
     } else {
       const victim = this.sampleReplayUnit(frame, next, alpha, this.player.id);
       if (victim && this.finitePose(victim.x, victim.y, victim.z, victim.yaw, victim.pitch)) {
@@ -7406,9 +7456,18 @@ export class Game {
       this.camera.position.z += (Math.random() - 0.5) * 0.22 * s;
       this.camera.rotateZ((Math.random() - 0.5) * 0.05 * s);
     }
-    this.viewmodel.visible = fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
+    const replayGun = replaying && this.killCam ? this.killCam.gun : null;
+    this.viewmodel.visible = replayGun
+      ? true
+      : fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
+    if (this.viewmodel.visible) {
+      const held = replayGun ?? this.currentWeapon().id;
+      if (this.viewmodel.userData.weapon !== held) setViewmodelWeapon(this.viewmodel, held);
+      const reloadLen = Math.max(0.2, WEAPONS[held].reload);
+      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1);
+    }
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
-    if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && this.viewFlash > 0;
+    if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
     if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
@@ -7431,6 +7490,20 @@ export class Game {
       : this.player.reload > 0
         ? "RELOADING"
         : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
+    const gunLive = this.player.alive && !this.spectator() && !this.mannedTurret && !this.mannedMortar && !this.killCam;
+    const reloading = gunLive && this.player.reload > 0;
+    const empty = gunLive && !reloading && weapon.mag <= 0;
+    const ammoEl = $("ammo-text");
+    ammoEl.classList.toggle("empty", empty);
+    ammoEl.classList.toggle("low", gunLive && !empty && weapon.mag / def.mag < 0.25);
+    const warn = $("ammo-warn");
+    warn.classList.toggle("hidden", !empty);
+    if (empty) warn.textContent = weapon.reserve > 0 ? "RELOAD" : "EMPTY";
+    $("reload-ring").classList.toggle("hidden", !reloading);
+    if (reloading) {
+      const frac = Math.max(0, Math.min(1, 1 - this.player.reload / Math.max(0.2, def.reload)));
+      ($("reload-arc") as unknown as SVGElement).style.strokeDashoffset = String(175.93 * (1 - frac));
+    }
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
     $("match-clock").textContent = this.clockText();

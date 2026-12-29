@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import type { Faction } from "./types";
+import { gunSpec, reloadDrop, reloadPump } from "./guns";
+import type { GunPart, GunTag } from "./guns";
+import type { Faction, WeaponId } from "./types";
 
 export interface SoldierAnim {
   rig: THREE.Group;
@@ -28,6 +30,10 @@ export interface SoldierModel {
   gun: THREE.Group;
   flash: THREE.Mesh;
   anim: SoldierAnim;
+  gunBody: THREE.Mesh;
+  gunMag: THREE.Mesh;
+  gunPump: THREE.Mesh;
+  gunId: WeaponId | null;
 }
 
 function mat(color: number, emissive = 0x000000): THREE.MeshLambertMaterial {
@@ -78,7 +84,6 @@ interface SoldierGeos {
   head: THREE.BufferGeometry;
   leg: THREE.BufferGeometry;
   arm: THREE.BufferGeometry;
-  gun: THREE.BufferGeometry;
 }
 const soldierGeos = new Map<string, SoldierGeos>();
 let soldierMat: THREE.MeshLambertMaterial | null = null;
@@ -144,15 +149,7 @@ function buildSoldierGeos(faction: Faction, commander: boolean): SoldierGeos {
     box(0.17, 0.1, 0.17, pad, 0, -0.22, 0.03), // elbow pad
     box(0.16, 0.12, 0.16, 0x1b1c1e, 0, -0.56, 0), // glove
   ];
-  const gun: Part[] = [
-    box(0.08, 0.1, 0.32, 0x1a1f24, 0, 0, 0.12), // receiver
-    box(0.07, 0.08, 0.26, 0x2a3036, 0, 0, 0.42), // handguard
-    box(0.035, 0.035, 0.22, 0x101417, 0, 0.005, 0.66), // barrel
-    box(0.06, 0.18, 0.08, 0x101417, 0, -0.13, 0.14), // magazine
-    box(0.05, 0.06, 0.14, 0x2a3036, 0, 0.085, 0.14), // optic
-    box(0.07, 0.12, 0.2, 0x3a2a22, 0, -0.01, -0.1), // stock
-  ];
-  return { torso: segment(torso), head: segment(head), leg: segment(leg), arm: segment(arm), gun: segment(gun) };
+  return { torso: segment(torso), head: segment(head), leg: segment(leg), arm: segment(arm) };
 }
 
 export function makeSoldier(faction: Faction, commander = false): SoldierModel {
@@ -196,7 +193,11 @@ export function makeSoldier(faction: Faction, commander = false): SoldierModel {
   if (commander) root.scale.setScalar(1.12);
 
   const gun = new THREE.Group();
-  gun.add(part(geos.gun));
+  const empty = new THREE.BufferGeometry();
+  const gunBody = part(empty);
+  const gunMag = part(empty);
+  const gunPump = part(empty);
+  gun.add(gunBody, gunMag, gunPump);
   gun.position.set(0.28, 1.2, 0.2);
   root.add(gun);
 
@@ -206,7 +207,50 @@ export function makeSoldier(faction: Faction, commander = false): SoldierModel {
   root.add(flash);
 
   const anim: SoldierAnim = { rig, torso, head, legL, legR, armL, armR, phase: 0, speed: 0, aim: 0.45, lean: 0, crouchK: 0, deadT: 0, reloadT: 0, lastX: NaN, lastY: 0, lastZ: 0 };
-  return { root, body, gun, flash, anim };
+  const model: SoldierModel = { root, body, gun, flash, anim, gunBody, gunMag, gunPump, gunId: null };
+  setSoldierWeapon(model, "rifle");
+  return model;
+}
+
+interface SoldierGun {
+  body: THREE.BufferGeometry;
+  mag: THREE.BufferGeometry | null;
+  pump: THREE.BufferGeometry | null;
+}
+const soldierGunGeos = new Map<WeaponId, SoldierGun>();
+
+function soldierGun(id: WeaponId): SoldierGun {
+  let g = soldierGunGeos.get(id);
+  if (!g) {
+    const spec = gunSpec(id);
+    const pick = (tag?: GunTag) => spec.parts.filter((q: GunPart) => q.tag === tag).map((q) => box(q.w, q.h, q.d, q.c, q.x, q.y, q.z));
+    const mag = pick("mag");
+    const pump = pick("pump");
+    g = { body: segment(pick(undefined)), mag: mag.length ? segment(mag) : null, pump: pump.length ? segment(pump) : null };
+    soldierGunGeos.set(id, g);
+  }
+  return g;
+}
+
+/** Swap the weapon a soldier model holds (3rd person, bots, kill-cam replays). Cheap when unchanged. */
+export function setSoldierWeapon(model: SoldierModel, id: WeaponId): void {
+  if (model.gunId === id) return;
+  model.gunId = id;
+  const g = soldierGun(id);
+  model.gunBody.geometry = g.body;
+  if (g.mag) model.gunMag.geometry = g.mag;
+  model.gunMag.visible = Boolean(g.mag);
+  if (g.pump) model.gunPump.geometry = g.pump;
+  model.gunPump.visible = Boolean(g.pump);
+  model.flash.position.set(0.28, 1.21, 0.2 + gunSpec(id).muzzle);
+}
+
+/** Magazine drops out and is seated again; pump / bolt cycles. `frac` is reload progress 0..1. */
+function applyGunReload(mag: THREE.Object3D | null | undefined, pump: THREE.Object3D | null | undefined, frac: number): void {
+  const d = reloadDrop(frac);
+  mag?.position.set(0, -0.28 * d, -0.06 * d);
+  if (mag) mag.rotation.x = 0.5 * d;
+  pump?.position.set(0, 0, -0.2 * reloadPump(frac));
 }
 
 export interface SoldierPose {
@@ -219,6 +263,9 @@ export interface SoldierPose {
   /** 0..1: how raised the weapon should be (1 = shouldered, ~0.45 = low ready). */
   aim: number;
   reloading: boolean;
+  /** 0..1 progress through the current reload (drives the magazine / pump animation). */
+  reloadFrac?: number;
+  weapon?: WeaponId;
 }
 
 /** Seconds a corpse stays visible while it falls. */
@@ -249,7 +296,9 @@ export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose):
     return;
   }
   a.deadT = 0;
+  if (p.weapon) setSoldierWeapon(model, p.weapon);
   model.gun.visible = true;
+  applyGunReload(model.gunMag, model.gunPump, p.reloading ? (p.reloadFrac ?? 0) : 0);
   a.rig.rotation.x = 0;
   a.rig.position.set(0, 0, 0);
 
@@ -289,26 +338,79 @@ export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose):
   a.crouchK += ((p.crouch ? 1 : 0) - a.crouchK) * k(11);
 }
 
-export function makeViewmodel(): THREE.Group {
-  const gun = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.06, 0.42), mat(0x1c2228));
-  const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.025, 0.28), mat(0x2c343c));
-  barrel.position.set(0, 0.012, -0.32);
-  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.1, 0.06), mat(0x11161b));
-  mag.position.set(0, -0.07, 0.02);
-  const hand = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.08, 0.1), mat(0xc9a48a));
-  hand.position.set(0.01, -0.07, 0.1);
-  const flash = new THREE.Mesh(
-    new THREE.SphereGeometry(0.038, 6, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffe08a }),
-  );
+const vmMats = new Map<number, THREE.MeshLambertMaterial>();
+function vmMat(color: number): THREE.MeshLambertMaterial {
+  let m = vmMats.get(color);
+  if (!m) {
+    m = mat(color);
+    vmMats.set(color, m);
+  }
+  return m;
+}
+const VM_SCALE = 0.6;
+const vmGeos = new Map<string, THREE.BoxGeometry>();
+function vmBox(w: number, h: number, d: number): THREE.BoxGeometry {
+  const key = [w, h, d].join("|");
+  let g = vmGeos.get(key);
+  if (!g) {
+    g = new THREE.BoxGeometry(w, h, d);
+    vmGeos.set(key, g);
+  }
+  return g;
+}
+
+/** First-person viewmodel. Weapon parts live under "vm-rig" (flipped so the barrel points down -z). */
+export function makeViewmodel(id: WeaponId = "rifle"): THREE.Group {
+  const root = new THREE.Group();
+  root.position.set(0.2, -0.16, -0.48);
+  root.rotation.y = 0.08;
+  setViewmodelWeapon(root, id);
+  return root;
+}
+
+export function setViewmodelWeapon(root: THREE.Group, id: WeaponId): void {
+  root.userData.weapon = id;
+  root.clear(); // geometries and materials are shared caches, so there is nothing to dispose
+  const spec = gunSpec(id);
+  const rig = new THREE.Group();
+  rig.name = "vm-rig";
+  rig.rotation.y = Math.PI;
+  rig.scale.setScalar(VM_SCALE);
+  const mag = new THREE.Group();
+  mag.name = "vm-mag";
+  const pump = new THREE.Group();
+  pump.name = "vm-pump";
+  for (const p of spec.parts) {
+    const mesh = new THREE.Mesh(vmBox(p.w, p.h, p.d), vmMat(p.c));
+    mesh.position.set(p.x, p.y, p.z);
+    (p.tag === "mag" ? mag : p.tag === "pump" ? pump : rig).add(mesh);
+  }
+  const hand = new THREE.Mesh(vmBox(0.13, 0.12, 0.17), vmMat(0xc9a48a));
+  hand.position.set(0, -0.1, spec.hand);
+  const sleeve = new THREE.Mesh(vmBox(0.15, 0.14, 0.3), vmMat(0x2b3a52));
+  sleeve.position.set(0.02, -0.14, spec.hand - 0.22);
+  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
   flash.name = "muzzle-flash";
-  flash.position.set(0, 0.012, -0.48);
+  flash.position.set(0, 0.01, spec.muzzle + 0.04);
   flash.visible = false;
-  gun.add(body, barrel, mag, hand, flash);
-  gun.position.set(0.2, -0.16, -0.48);
-  gun.rotation.y = 0.08;
-  return gun;
+  rig.add(mag, pump, hand, sleeve, flash);
+  root.add(rig);
+}
+
+/**
+ * Pose the viewmodel: `ads` (0..1) slides the sight line to the screen centre; `reload` (0..1, or -1 when not
+ * reloading) tilts and lowers the gun while the magazine drops out and is seated again, or the pump cycles.
+ */
+export function poseViewmodel(root: THREE.Group, ads: number, reload: number): void {
+  const spec = gunSpec((root.userData.weapon as WeaponId) ?? "rifle");
+  const hipY = -0.16;
+  const adsY = -spec.sight * VM_SCALE - 0.005;
+  const r = reload >= 0 ? Math.min(1, reload) : 0;
+  const lower = reload >= 0 ? Math.sin(r * Math.PI) : 0;
+  const d = reloadDrop(r);
+  root.position.set(0.2 * (1 - ads), hipY + (adsY - hipY) * ads - 0.07 * lower, -0.48 + 0.04 * lower);
+  root.rotation.set(0.35 * lower, 0.08 * (1 - ads), -0.25 * lower - 0.1 * d);
+  applyGunReload(root.getObjectByName("vm-mag"), root.getObjectByName("vm-pump"), r);
 }
 
 export interface TurretModel {

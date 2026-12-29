@@ -48,6 +48,13 @@ export class GameAudio {
     src.start(t);
   }
 
+  /** Dry-fire click when the magazine is empty. */
+  dry(): void {
+    this.noise(0.02, 0.1, 2400, 6000);
+    this.tone(1500, 0.025, "square", 0.04, -600);
+    this.tone(260, 0.04, "square", 0.03, -80, 0.025);
+  }
+
   /** Distinct firing profile per weapon. `vol` (0..1) scales loudness for distance. */
   gun(kind: string, vol = 1): void {
     const v = Math.max(0, Math.min(1, vol));
