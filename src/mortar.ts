@@ -219,7 +219,7 @@ export class MortarOverlay {
     const u = (clientX - rect.left) / rect.width;
     const v = (clientY - rect.top) / rect.height;
     const span = this.span();
-    return { x: (u - 0.5) * span, z: (0.5 - v) * span };
+    return { x: (0.5 - u) * span, z: (0.5 - v) * span };
   }
 
   private span(): number {
@@ -257,17 +257,17 @@ export class MortarOverlay {
     if (!ctx) return;
     const size = this.canvas.width;
     const scale = size / this.span();
-    const tx = (x: number) => size / 2 + x * scale;
+    const tx = (x: number) => size / 2 - x * scale; // x mirrored: true top-down view, same as the minimap
     const tz = (z: number) => size / 2 - z * scale;
     ctx.clearRect(0, 0, size, size);
     ctx.fillStyle = "#1b2128";
     ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = "#2b3138";
-    ctx.fillRect(tx(-city.half), tz(city.half), city.half * 2 * scale, city.half * 2 * scale);
+    ctx.fillRect(tx(city.half), tz(city.half), city.half * 2 * scale, city.half * 2 * scale);
     ctx.fillStyle = "#4a525b";
-    for (const r of city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
+    for (const r of city.roads) ctx.fillRect(tx(r.x + r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.fillStyle = "#6b6258";
-    for (const s of city.shells) ctx.fillRect(tx(s.minX), tz(s.maxZ), (s.maxX - s.minX) * scale, (s.maxZ - s.minZ) * scale);
+    for (const s of city.shells) ctx.fillRect(tx(s.maxX), tz(s.maxZ), (s.maxX - s.minX) * scale, (s.maxZ - s.minZ) * scale);
     for (const b of city.smallBuildings) ctx.fillRect(tx(b.x) - 2, tz(b.z) - 2, 4, 4);
 
     for (const base of bases) {
@@ -292,7 +292,7 @@ export class MortarOverlay {
     if (facing) {
       ctx.save();
       ctx.translate(tx(facing.x), tz(facing.z));
-      ctx.rotate(facing.yaw);
+      ctx.rotate(-facing.yaw); // forward (sin,cos yaw) on the x/z-negated canvas
       ctx.fillStyle = "#ffffff";
       ctx.strokeStyle = "#0c1218";
       ctx.lineWidth = 1.5;

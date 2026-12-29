@@ -7273,10 +7273,11 @@ export class Game {
     ctx.fillStyle = "rgba(10,14,18,0.85)";
     ctx.fillRect(0, 0, w, h);
     const scale = (w - 16) / (this.city.half * 2);
-    const tx = (x: number) => w / 2 + x * scale;
+    // True top-down view: world x -> -canvas x, world z -> -canvas y (Blue HQ at the bottom, left stays left).
+    const tx = (x: number) => w / 2 - x * scale;
     const tz = (z: number) => h / 2 - z * scale;
     ctx.fillStyle = "rgba(255,255,255,0.07)";
-    for (const r of this.city.roads) ctx.fillRect(tx(r.x - r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
+    for (const r of this.city.roads) ctx.fillRect(tx(r.x + r.w / 2), tz(r.z + r.d / 2), r.w * scale, r.d * scale);
     ctx.strokeStyle = "rgba(255,255,255,0.08)";
     ctx.strokeRect(6, 6, w - 12, h - 12);
     for (const base of this.bases) {
@@ -7337,9 +7338,9 @@ export class Game {
     if (this.player.alive) {
       ctx.save();
       ctx.translate(tx(this.player.x), tz(this.player.z));
-      // Forward is (sin yaw, cos yaw) in world x/z; the map's y axis is -z, so a clockwise canvas rotation by +yaw
-      // turns the triangle's tip (drawn pointing up) toward the facing direction.
-      ctx.rotate(this.spectator() ? this.player.yaw : this.yaw);
+      // Forward is (sin yaw, cos yaw); with x and z both negated on the canvas that is a rotation of -yaw, so
+      // turning left (yaw increases) turns the arrow counter-clockwise.
+      ctx.rotate(-(this.spectator() ? this.player.yaw : this.yaw));
       ctx.fillStyle = "#ffffff";
       ctx.beginPath();
       ctx.moveTo(0, -6);
