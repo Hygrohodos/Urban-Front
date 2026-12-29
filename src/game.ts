@@ -639,6 +639,8 @@ export class Game {
   /** Parachute state for the player. */
   private chuteEquipped = false;
   private chuteOpen = false;
+  private strafeFlipAt = new Map<number, number>();
+  private detour = new Map<number, { side: number; until: number }>();
   private chuteMesh: THREE.Group | null = null;
   private peakY = 0;
   private zipRide: { zip: number; reverse: boolean; t: number; dur: number } | null = null;
@@ -1331,6 +1333,7 @@ export class Game {
     this.climbQueued = false;
     this.mantle = null;
     this.ladder = null;
+    this.closeChute();
     this.aiTravel.clear();
     this.aiWalk.clear();
     this.aiHops.clear();
@@ -1697,6 +1700,9 @@ export class Game {
   private settleActors(dt: number): void {
     const list = [this.commander, ...this.extraCommanders, ...this.bots];
     if (this.spectator() && this.player) list.push(this.player);
+    // Safety net: no canopy outlives its actor (dead, removed or restarted).
+    const live = new Set(list.filter((a) => a?.alive).map((a) => a.id));
+    this.aiTravel.prune((id) => live.has(id));
     for (const a of list) {
       if (!a || !a.alive || a.turretId || this.aiTravel.busy(a.id)) {
         if (a) this.fallVy.delete(a.id);
@@ -2917,6 +2923,7 @@ export class Game {
     const feedKiller = target.lastHitBy ? this.actorById(target.lastHitBy) : null;
     this.pushFeed(feedKiller, target, this.pendingBlow?.weapon ?? feedKiller?.weapon ?? "impact", this.headshotFlag);
     if (target.kind === "player") {
+      this.closeChute();
       this.releaseSquad();
       this.loseStreak();
       this.ads = false;
@@ -2926,6 +2933,7 @@ export class Game {
     }
     target.alive = false;
     target.hp = 0;
+    this.aiTravel.cancel(target.id);
     // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
@@ -3999,7 +4007,7 @@ export class Game {
     const turret = objective ? this.hostileTurret(bot, objective) : null;
     if (bot.think <= 0) {
       bot.think = 0.35 + Math.random() * 0.25;
-      bot.strafe *= -1;
+      this.flipStrafe(bot);
       let gx = bot.x;
       let gz = bot.z;
       if (squad) {
@@ -4566,6 +4574,14 @@ export class Game {
     if (!this.pathBlocked(end.x, end.z, x, z, eye) || Math.hypot(x - end.x, z - end.z) <= 1.2) steps.push({ x, z });
   }
 
+  /** Flip the strafe/detour side, at most once per ~0.9s, so bots commit to a side instead of oscillating. */
+  private flipStrafe(actor: Actor, force = false): void {
+    const last = this.strafeFlipAt.get(actor.id) ?? -10;
+    if (!force && this.time - last < 0.9) return;
+    this.strafeFlipAt.set(actor.id, this.time);
+    actor.strafe *= -1;
+  }
+
   private unstickBot(bot: Actor): void {
     if (this.aiFrozen) return;
     if (bot.turretId || this.aiTravel.busy(bot.id) || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
@@ -4599,7 +4615,7 @@ export class Game {
     this.nav.delete(actor.id);
     this.ladderIntent.delete(actor.id);
     this.aiWalk.delete(actor.id);
-    actor.strafe *= -1;
+    this.flipStrafe(actor, true);
     actor.think = 0;
     if (actor.holding || actor.turretId) return;
     if (actor.y > 6 && this.city.dropPoints.length && streak >= 3 && !this.aiTravel.busy(actor.id)) {
@@ -4983,7 +4999,13 @@ export class Game {
     );
     if (dist < 0.6 && !climbing) return;
     if (dist < 0.08) return;
-    actor.yaw = Math.atan2(dx, dz);
+    const goalYaw = Math.atan2(dx, dz);
+    if (actor.kind === "player") actor.yaw = goalYaw;
+    else {
+      // Turn smoothly toward the goal so yaw cannot snap back and forth against a wall.
+      const d = Math.atan2(Math.sin(goalYaw - actor.yaw), Math.cos(goalYaw - actor.yaw));
+      actor.yaw += Math.abs(d) < 0.01 ? d : Math.sign(d) * Math.min(Math.abs(d), 9 * dt);
+    }
     const pace = actor.kind === "player" ? 1 : this.diffFor(actor).capture;
     const step = actor.speed * scale * pace * (actor.crouch ? 0.62 : 1) * dt;
     const beforeX = actor.x;
@@ -4994,7 +5016,12 @@ export class Game {
       let bestX = actor.x;
       let bestZ = actor.z;
       let bestScore = Math.hypot(actor.goalX - actor.x, actor.goalZ - actor.z);
-      const turns = actor.strafe >= 0 ? [0.7, -0.7, 1.3, -1.3, 1.9, -1.9, 2.5] : [-0.7, 0.7, -1.3, 1.3, -1.9, 1.9, -2.5];
+      let detour = this.detour.get(actor.id);
+      if (!detour || detour.until < this.time) {
+        detour = { side: actor.strafe >= 0 ? 1 : -1, until: this.time + 0.8 };
+        this.detour.set(actor.id, detour);
+      }
+      const turns = detour.side >= 0 ? [0.7, -0.7, 1.3, -1.3, 1.9, -1.9, 2.5] : [-0.7, 0.7, -1.3, 1.3, -1.9, 1.9, -2.5];
       for (const turn of turns) {
         actor.x = beforeX;
         actor.z = beforeZ;
@@ -5272,10 +5299,12 @@ export class Game {
       this.grounded = true;
     }
     if (this.chuteOpen && this.grounded) this.closeChute();
-    if (this.chuteMesh) {
+    if (this.chuteOpen && this.chuteMesh) {
       this.chuteMesh.position.set(this.player.x, this.player.y, this.player.z);
       this.chuteMesh.rotation.y = this.yaw;
       this.chuteMesh.visible = !this.firstPerson;
+    } else if (this.chuteMesh) {
+      this.closeChute();
     }
     this.place(this.player);
   }
@@ -5305,8 +5334,18 @@ export class Game {
 
   private closeChute(): void {
     this.chuteOpen = false;
-    if (this.chuteMesh) this.scene.remove(this.chuteMesh);
+    const mesh = this.chuteMesh;
     this.chuteMesh = null;
+    if (!mesh) return;
+    mesh.visible = false;
+    this.scene.remove(mesh);
+    mesh.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+    });
   }
 
   private zipStationNear(): ZipStation | null {
@@ -5334,6 +5373,7 @@ export class Game {
     if (index < 0) return;
     const zip = this.city.zips[index];
     const length = Math.hypot(zip.bx - zip.ax, zip.bz - zip.az);
+    this.closeChute();
     this.zipRide = { zip: index, reverse: station.end === "b", t: 0, dur: length / ZIP_SPEED };
     this.grounded = false;
     this.vy = 0;
@@ -5616,6 +5656,7 @@ export class Game {
 
   private enterMortar(pit: MortarState): void {
     if (this.mannedMortar || !this.player.alive) return;
+    this.closeChute();
     this.mannedMortar = pit;
     this.ladder = null;
     this.mantle = null;
@@ -5774,6 +5815,7 @@ export class Game {
   private enterTurret(turret: TurretState): void {
     if (turret.disabled > 0 || turret.manned) return;
     this.exitTurret();
+    this.closeChute();
     this.mannedTurret = turret;
     turret.manned = true;
     turret.gunnerId = this.player.id;
