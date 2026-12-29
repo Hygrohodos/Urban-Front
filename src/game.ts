@@ -472,6 +472,8 @@ export class Game {
   private keys = new Set<string>();
   private mouseDown = false;
   private fireHeld = false;
+  private fireLeftId = -1;
+  private fireLeftHeld = false;
   private autoFirePref: boolean | null = (() => {
     try {
       const v = localStorage.getItem(AUTOFIRE_KEY);
@@ -1816,6 +1818,48 @@ export class Game {
     fireBtn.addEventListener("pointerleave", (e) => {
       if (e.pointerType === "mouse") this.fireHeld = false;
     });
+    // Left FIRE: stationary shoot button with its own Touch.identifier and held flag. wantsFire ORs both FIRE
+    // buttons, so releasing one never cuts off the other.
+    const fireLeft = $("btn-fire-left");
+    fireLeft.addEventListener(
+      "touchstart",
+      (e) => {
+        e.preventDefault();
+        const t = e.changedTouches[0];
+        if (!t || this.fireLeftId >= 0) return;
+        this.audio.unlock();
+        this.fireLeftId = t.identifier;
+        this.fireLeftHeld = true;
+        fireLeft.classList.add("held");
+      },
+      { passive: false },
+    );
+    const fireLeftEnd = (e: TouchEvent) => {
+      if (this.fireLeftId < 0) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier !== this.fireLeftId) continue;
+        e.preventDefault();
+        this.fireLeftId = -1;
+        this.fireLeftHeld = false;
+        fireLeft.classList.remove("held");
+      }
+    };
+    window.addEventListener("touchend", fireLeftEnd, { passive: false });
+    window.addEventListener("touchcancel", fireLeftEnd, { passive: false });
+    fireLeft.addEventListener("pointerdown", (e) => {
+      if (e.pointerType !== "mouse") return;
+      e.preventDefault();
+      this.audio.unlock();
+      this.fireLeftHeld = true;
+      fireLeft.classList.add("held");
+    });
+    const fireLeftMouseUp = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      this.fireLeftHeld = false;
+      fireLeft.classList.remove("held");
+    };
+    fireLeft.addEventListener("pointerup", fireLeftMouseUp);
+    fireLeft.addEventListener("pointerleave", fireLeftMouseUp);
     $("btn-grenade").addEventListener("pointerdown", (e) => {
       e.preventDefault();
       this.audio.unlock();
@@ -2219,7 +2263,7 @@ export class Game {
       this.mannedTurret.yaw = this.yaw;
       this.mannedTurret.model.head.rotation.y = this.yaw;
       this.mannedTurret.model.head.rotation.x = -this.pitch;
-      const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
+      const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
       if (wantsFire) this.fireMannedTurret();
       this.tryPickup();
       // Movement, jump and crouch are locked; only the Action button / E leaves the turret.
@@ -2241,7 +2285,7 @@ export class Game {
       if (this.player.reload <= 0) this.finishReload();
     }
     const weapon = this.currentWeapon();
-    const wantsFire = this.mouseDown || this.fireHeld || this.autoFireTarget();
+    const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
     if (wantsFire && this.player.reload <= 0) this.tryFire(this.player, weapon, true);
     this.tryPickup();
     if (this.actionQueued) {
@@ -5359,6 +5403,9 @@ export class Game {
     this.mantle = null;
     this.mouseDown = false;
     this.fireHeld = false;
+    this.fireLeftHeld = false;
+    this.fireLeftId = -1;
+    $("btn-fire-left").classList.remove("held");
     this.endJoy("stick");
     const aim = clampToRange(pit.x, pit.z, pit.aimX, pit.aimZ, this.mortarRange());
     pit.aimX = aim.x;

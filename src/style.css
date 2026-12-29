@@ -484,3 +484,90 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 @media (orientation: landscape) and (max-height: 500px) {
   .touch-btn.crouch { right: calc(196px + var(--safe-right)); bottom: 10px; width: 54px; height: 40px; }
 }
+
+/* ===== Mobile HUD redesign (COD Mobile / PUBG-style) =====
+   Left: minimap + squad pills (top), left FIRE above the move stick. Right: FIRE / ADS / JMP / CRCH arc along the edge,
+   open aim area. Bottom-centre: vitals + ammo with the contextual Action button above. Top-centre: slim timer strip.
+   Top-right: icon row. Touch buttons are semi-transparent "glass". Everything respects the safe-area insets. */
+.topbar { inset: 0; top: 0; left: 0; right: 0; display: block; pointer-events: none; }
+.vitals {
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(8px + var(--safe-bottom));
+  width: min(230px, 40vw); padding: 5px 7px 4px; border-radius: 10px;
+  background: rgba(8, 12, 16, 0.42); backdrop-filter: blur(3px);
+}
+.vitals .bar { opacity: 0.9; }
+.objective {
+  position: absolute; left: 50%; transform: translateX(-50%); top: calc(6px + var(--safe-top));
+  max-width: min(46vw, 420px); padding: 3px 10px; border-radius: 10px;
+  background: rgba(8, 12, 16, 0.35); backdrop-filter: blur(3px);
+}
+.match-meta { margin-bottom: 2px; gap: 8px; }
+.match-meta strong { font-size: 16px; }
+.match-meta span { font-size: 11px; }
+.objective .announce { min-height: 0; margin-top: 2px; font-size: 12px; }
+.objective .announce:empty { display: none; }
+.top-right {
+  position: absolute; top: calc(6px + var(--safe-top)); right: calc(8px + var(--safe-right));
+  flex-direction: row; align-items: flex-start; gap: 5px;
+}
+.hud-tools { display: flex; gap: 5px; }
+.icon-btn { min-width: 40px; min-height: 32px; padding: 0 6px; font-size: 11px; background: rgba(8, 12, 16, 0.5); opacity: 0.78; }
+#minimap {
+  position: absolute; left: calc(8px + var(--safe-left)); top: calc(6px + var(--safe-top));
+  width: 104px; height: 104px; opacity: 0.82;
+}
+.tactical-left { top: calc(114px + var(--safe-top)); }
+.squad-strip { gap: 3px; }
+.squad-strip .pill { min-height: 24px; padding: 0 7px; background: rgba(8, 12, 16, 0.5); opacity: 0.85; }
+.squad-strip .pill em { display: none; }
+
+/* Glass touch buttons */
+.touch-btn {
+  opacity: 0.62; background: rgba(12, 18, 26, 0.55); border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(3px); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition: opacity 0.08s, box-shadow 0.08s, transform 0.08s;
+}
+.touch-btn:active, .touch-btn.held { opacity: 1; transform: scale(0.96); box-shadow: 0 0 14px rgba(255, 255, 255, 0.55); }
+.touch-btn.fire, .touch-btn.fire-left { background: rgba(226, 75, 75, 0.55); border-color: rgba(255, 170, 170, 0.5); }
+.touch-btn.fire.held, .touch-btn.fire-left.held { box-shadow: 0 0 16px rgba(255, 90, 90, 0.9); }
+.touch-btn.crouch.on { opacity: 0.95; }
+.touch-btn.grenade { background: rgba(90, 140, 72, 0.55); }
+
+/* Left FIRE: above the move stick, within left-thumb reach. */
+.touch-btn.fire-left {
+  position: absolute; left: calc(30px + var(--safe-left)); bottom: calc(176px + var(--safe-bottom));
+  width: 72px; height: 72px; border-radius: 50%; font-size: 14px; z-index: 3;
+}
+/* Right arc: FIRE primary, ADS above it, JMP/CRCH stacked on the far edge. */
+.touch-btn.fire { right: calc(84px + var(--safe-right)); bottom: calc(26px + var(--safe-bottom)); width: 88px; height: 70px; font-size: 18px; }
+.touch-btn.ads { right: calc(84px + var(--safe-right)); bottom: calc(104px + var(--safe-bottom)); width: 72px; height: 40px; }
+.touch-btn.jump { right: calc(12px + var(--safe-right)); bottom: calc(76px + var(--safe-bottom)); width: 60px; height: 52px; }
+.touch-btn.crouch { right: calc(12px + var(--safe-right)); bottom: calc(18px + var(--safe-bottom)); width: 60px; height: 50px; }
+/* RLD + NADE: lower-right inner edge, beside the ammo bar. */
+.aim-cluster { left: calc(50% + 132px); right: auto; bottom: calc(12px + var(--safe-bottom)); flex-direction: row; }
+.touch-btn.reload { width: 64px; height: 38px; }
+.touch-btn.grenade { left: calc(50% + 204px); bottom: calc(12px + var(--safe-bottom)); width: 72px; height: 38px; }
+.action-btn { bottom: calc(76px + var(--safe-bottom)); background: rgba(226, 177, 90, 0.82); }
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .topbar { top: 0; grid-template-columns: none; }
+  .vitals { width: min(210px, 38vw); bottom: calc(5px + var(--safe-bottom)); padding: 3px 6px 2px; }
+  .objective { top: calc(4px + var(--safe-top)); }
+  .top-right { top: calc(4px + var(--safe-top)); }
+  #minimap { top: calc(4px + var(--safe-top)); width: 84px; height: 84px; }
+  .tactical-left { top: calc(92px + var(--safe-top)); }
+  .touch-btn.fire-left { left: calc(26px + var(--safe-left)); bottom: calc(132px + var(--safe-bottom)); width: 62px; height: 62px; }
+  .touch-btn.fire { right: calc(76px + var(--safe-right)); bottom: calc(14px + var(--safe-bottom)); width: 78px; height: 58px; }
+  .touch-btn.ads { right: calc(76px + var(--safe-right)); bottom: calc(80px + var(--safe-bottom)); width: 64px; height: 34px; }
+  .touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(62px + var(--safe-bottom)); width: 54px; height: 44px; }
+  .touch-btn.crouch { right: calc(10px + var(--safe-right)); bottom: calc(12px + var(--safe-bottom)); width: 54px; height: 42px; }
+  .aim-cluster { left: calc(50% + 120px); bottom: calc(8px + var(--safe-bottom)); gap: 6px; }
+  .touch-btn.reload { width: 56px; height: 34px; }
+  .touch-btn.grenade { left: calc(50% + 186px); bottom: calc(8px + var(--safe-bottom)); width: 62px; height: 34px; }
+  .action-btn { bottom: calc(58px + var(--safe-bottom)); min-height: 38px; }
+  .stick-base { bottom: calc(14px + var(--safe-bottom)); }
+}
+@media (orientation: portrait) and (max-width: 820px) {
+  .touch-btn.grenade { bottom: calc(12px + var(--safe-bottom)); }
+  .action-btn { bottom: calc(76px + var(--safe-bottom)); }
+}
