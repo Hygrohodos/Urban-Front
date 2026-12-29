@@ -1653,9 +1653,11 @@ export class Game {
     if (this.liveBotsFor(base) >= BOTS_PER_BASE) return;
     const faction = base.owner;
     const hp = BOT_HP;
-    const ox = base.def.x + (Math.random() - 0.5) * 2.2;
-    const oz = base.def.z + (Math.random() - 0.5) * 2.2;
-    const bot = this.spawnActor("bot", faction, ox, oz, hp, 0);
+    const spot = this.findSpawnSpot(base.def.x, base.def.z);
+    const bot = this.spawnActor("bot", faction, spot.x, spot.z, hp, 0);
+    bot.y = spot.y;
+    this.fallVy.delete(bot.id);
+    this.place(bot);
     bot.homeBase = base.def.id;
     bot.label = faction === "blue" ? "Blue bot" : "Red bot";
     this.bots.push(bot);
@@ -1663,6 +1665,55 @@ export class Game {
       "spawn",
       `${faction === "blue" ? "Blue" : "Red"} bot spawned at ${base.def.name} (${this.liveBotsFor(base)}/${BOTS_PER_BASE} live).`,
     );
+  }
+
+  /** Vertical speed of AI actors that are falling (gravity settle). */
+  private fallVy = new Map<number, number>();
+
+  /**
+   * Pick a walkable spawn spot around a base centre that is clear of colliders, turrets and other living actors,
+   * with y snapped to the true floor height there.
+   */
+  private findSpawnSpot(cx: number, cz: number): { x: number; y: number; z: number } {
+    const others = [this.player, this.commander, ...this.extraCommanders, ...this.bots].filter((a) => a && a.alive);
+    const tryAt = (x: number, z: number, strict: boolean): { x: number; y: number; z: number } | null => {
+      const gy = this.city.groundHeight(x, z);
+      const r = resolveCircle(x, z, 0.38, this.city.colliders, gy, 1.8);
+      if (Math.hypot(r.x - x, r.z - z) > 0.02) return null;
+      if (this.turrets.some((t) => Math.hypot(t.x - x, t.z - z) < 1.1)) return null;
+      if (strict && others.some((a) => a.turretId == null && Math.hypot(a.x - x, a.z - z) < 1.0 && Math.abs(a.y - gy) < 2.5)) return null;
+      return { x, z, y: this.supportHeight(x, z, gy + 0.05) };
+    };
+    for (let i = 0; i < 40; i++) {
+      const ring = 0.6 + (i / 40) * 3.2;
+      const ang = Math.random() * Math.PI * 2;
+      const hit = tryAt(cx + Math.cos(ang) * ring, cz + Math.sin(ang) * ring, true);
+      if (hit) return hit;
+    }
+    return tryAt(cx, cz, false) ?? { x: cx, z: cz, y: this.city.groundHeight(cx, cz) };
+  }
+
+  /** Gravity / floor snapping for AI actors that are not on a turret or under scripted traversal. */
+  private settleActors(dt: number): void {
+    const list = [this.commander, ...this.extraCommanders, ...this.bots];
+    if (this.spectator() && this.player) list.push(this.player);
+    for (const a of list) {
+      if (!a || !a.alive || a.turretId || this.aiTravel.busy(a.id)) {
+        if (a) this.fallVy.delete(a.id);
+        continue;
+      }
+      const support = this.supportHeight(a.x, a.z, a.y);
+      if (a.y > support + 0.03) {
+        const vy = (this.fallVy.get(a.id) ?? 0) - GRAVITY * dt;
+        this.fallVy.set(a.id, vy);
+        a.y = Math.max(support, a.y + vy * dt);
+        if (a.y <= support) this.fallVy.delete(a.id);
+      } else {
+        this.fallVy.delete(a.id);
+        if (a.y < support && support - a.y <= STEP_HEIGHT + 0.02) a.y = support;
+      }
+      a.model.root.position.y = a.y;
+    }
   }
 
   private liveBotsFor(base: BaseState): number {
@@ -2173,6 +2224,7 @@ export class Game {
     }
     if (this.spectator()) this.sampleDuel();
     for (const bot of this.bots) this.updateBot(bot, dt);
+    this.settleActors(dt);
     this.updateBases(dt);
     this.updateTurrets(dt);
     this.updateCars(dt);
