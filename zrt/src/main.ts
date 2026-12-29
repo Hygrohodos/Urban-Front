@@ -19,7 +19,9 @@ declare global {
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const settings = loadSettings();
-const touch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+// Phones: any of coarse pointer, ontouchstart or maxTouchPoints counts (some Android browsers report (pointer: coarse) false).
+const touch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || (navigator.maxTouchPoints ?? 0) > 0;
+document.documentElement.classList.toggle("touch-device", touch);
 
 // ------------------------------------------------------------------ renderer + scene
 const canvas = $<HTMLCanvasElement>("view");
@@ -187,6 +189,10 @@ function setPaused(p: boolean): void {
   if (!running || !sim || sim.phase !== "playing") return;
   paused = p;
   show("pause", p);
+  if (p) {
+    endJoy("stick");
+    endJoy("aim");
+  }
   if (p && document.pointerLockElement) document.exitPointerLock();
 }
 
@@ -271,78 +277,118 @@ stressPop.addEventListener("change", () => {
 
 // ------------------------------------------------------------------ input
 const stickZone = $("stick-zone");
-const stickEl = $("stick");
-let stickId = -1;
-let stickOx = 0;
-let stickOy = 0;
-stickZone.addEventListener("pointerdown", (e) => {
-  if (stickId >= 0) return;
-  stickId = e.pointerId;
-  stickZone.setPointerCapture(e.pointerId);
-  stickOx = e.clientX;
-  stickOy = e.clientY;
-  stickEl.style.left = `${stickOx}px`;
-  stickEl.style.top = `${stickOy}px`;
-  stickEl.classList.remove("hidden");
-  (stickEl.firstElementChild as HTMLElement).style.transform = "translate(0,0)";
-});
-stickZone.addEventListener("pointermove", (e) => {
-  if (e.pointerId !== stickId) return;
-  let dx = e.clientX - stickOx;
-  let dy = e.clientY - stickOy;
-  const R = 52;
-  const l = Math.hypot(dx, dy);
-  if (l > R) {
-    dx = (dx / l) * R;
-    dy = (dy / l) * R;
-  }
-  (stickEl.firstElementChild as HTMLElement).style.transform = `translate(${dx}px,${dy}px)`;
-  input.stickX = Math.abs(dx) < 6 ? 0 : dx / R;
-  input.stickZ = Math.abs(dy) < 6 ? 0 : -dy / R;
-});
-const stickEnd = (e: PointerEvent): void => {
-  if (e.pointerId !== stickId) return;
-  stickId = -1;
-  input.stickX = 0;
-  input.stickZ = 0;
-  stickEl.classList.add("hidden");
-};
-stickZone.addEventListener("pointerup", stickEnd);
-stickZone.addEventListener("pointercancel", stickEnd);
-
 const lookZone = $("look-zone");
-let lookId = -1;
-let lastLx = 0;
-let lastLy = 0;
+
+// Joysticks: native Touch Events tracked by Touch.identifier (same as Urban Front); pointer events are mouse-only.
+// st.id: -1 idle, otherwise Touch.identifier.
+type Joy = { x: number; y: number; active: boolean; id: number; cx: number; cy: number };
+const idleJoy = (): Joy => ({ x: 0, y: 0, active: false, id: -1, cx: 0, cy: 0 });
+const joys: Record<"stick" | "aim", Joy> = { stick: idleJoy(), aim: idleJoy() };
+const joyEls = {
+  stick: { base: $("stick-base"), knob: $("stick-knob") },
+  aim: { base: $("aim-base"), knob: $("aim-knob") },
+};
+
+/** Re-centre the ring under the touch-down point (kept inside the screen). */
+function floatJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
+  const st = joys[kind];
+  const { base, knob } = joyEls[kind];
+  base.style.transition = "none";
+  base.style.transform = "translate(0, 0)";
+  const rest = base.getBoundingClientRect();
+  const r = rest.width / 2;
+  const pad = 6;
+  const cx = Math.max(r + pad, Math.min(window.innerWidth - r - pad, clientX));
+  const cy = Math.max(r + pad, Math.min(window.innerHeight - r - pad, clientY));
+  st.cx = cx;
+  st.cy = cy;
+  base.style.transform = `translate(${cx - (rest.left + r)}px, ${cy - (rest.top + r)}px)`;
+  knob.style.transition = "none";
+}
+/** Offset from the floating centre, clamped to radius 1; the finger may be anywhere on screen. */
+function moveJoy(kind: "stick" | "aim", clientX: number, clientY: number): void {
+  const st = joys[kind];
+  const radius = joyEls[kind].base.offsetWidth / 2 || 56;
+  let dx = (clientX - st.cx) / radius;
+  let dy = (clientY - st.cy) / radius;
+  const len = Math.hypot(dx, dy) || 1;
+  if (len > 1) {
+    dx /= len;
+    dy /= len;
+  }
+  st.x = dx;
+  st.y = dy;
+  joyEls[kind].knob.style.transform = `translate(${dx * 28}px, ${dy * 28}px)`;
+  syncJoyInput();
+}
+function endJoy(kind: "stick" | "aim"): void {
+  joys[kind] = idleJoy();
+  const { base, knob } = joyEls[kind];
+  base.style.transition = "transform 0.15s ease-out";
+  base.style.transform = "translate(0, 0)";
+  knob.style.transition = "transform 0.12s ease-out";
+  knob.style.transform = "translate(0, 0)";
+  syncJoyInput();
+}
+function syncJoyInput(): void {
+  const s = joys.stick;
+  input.stickX = Math.abs(s.x) < 0.08 ? 0 : s.x;
+  input.stickZ = Math.abs(s.y) < 0.08 ? 0 : -s.y;
+}
+function touchStart(e: TouchEvent, kind: "stick" | "aim"): void {
+  e.preventDefault();
+  const t = e.changedTouches[0];
+  const st = joys[kind];
+  if (!t || st.active) return;
+  st.active = true;
+  st.id = t.identifier;
+  floatJoy(kind, t.clientX, t.clientY);
+  moveJoy(kind, t.clientX, t.clientY);
+}
+stickZone.addEventListener("touchstart", (e) => touchStart(e, "stick"), { passive: false });
+lookZone.addEventListener("touchstart", (e) => touchStart(e, "aim"), { passive: false });
+const touchTrack = (end: boolean) => (e: TouchEvent) => {
+  for (const kind of ["stick", "aim"] as const) {
+    const st = joys[kind];
+    if (!st.active || st.id < 0) continue;
+    for (const t of Array.from(e.changedTouches)) {
+      if (t.identifier !== st.id) continue;
+      e.preventDefault();
+      if (end) endJoy(kind);
+      else moveJoy(kind, t.clientX, t.clientY);
+    }
+  }
+};
+window.addEventListener("touchmove", touchTrack(false), { passive: false });
+window.addEventListener("touchend", touchTrack(true), { passive: false });
+window.addEventListener("touchcancel", touchTrack(true), { passive: false });
+// Block browser scroll / pull-to-refresh / pinch while fingers are on the game.
+for (const el of [stickZone, lookZone, canvas, $("hud")]) {
+  el.addEventListener("touchmove", (e) => e.cancelable && e.preventDefault(), { passive: false });
+}
+document.addEventListener("gesturestart", (e) => e.preventDefault());
+
+// Mouse (desktop): the look zone grabs pointer lock and fires. Pointer events are mouse-only.
+lookZone.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "mouse") return;
+  if (!document.pointerLockElement) canvas.requestPointerLock?.();
+  else input.mouseFire = true;
+});
+lookZone.addEventListener("pointerup", (e) => {
+  if (e.pointerType === "mouse") input.mouseFire = false;
+});
 function look(dx: number, dy: number, k: number): void {
   if (!sim || !running || paused) return;
   sim.player.yaw -= dx * k * settings.sensitivity;
   sim.player.pitch = Math.max(-1.35, Math.min(1.35, sim.player.pitch - dy * k * settings.sensitivity));
 }
-lookZone.addEventListener("pointerdown", (e) => {
-  if (e.pointerType === "mouse") {
-    if (!document.pointerLockElement) canvas.requestPointerLock?.();
-    else input.mouseFire = true;
-    return;
-  }
-  if (lookId >= 0) return;
-  lookId = e.pointerId;
-  lookZone.setPointerCapture(e.pointerId);
-  lastLx = e.clientX;
-  lastLy = e.clientY;
-});
-lookZone.addEventListener("pointermove", (e) => {
-  if (e.pointerId !== lookId) return;
-  look(e.clientX - lastLx, e.clientY - lastLy, 0.0048);
-  lastLx = e.clientX;
-  lastLy = e.clientY;
-});
-const lookEnd = (e: PointerEvent): void => {
-  if (e.pointerType === "mouse") input.mouseFire = false;
-  if (e.pointerId === lookId) lookId = -1;
-};
-lookZone.addEventListener("pointerup", lookEnd);
-lookZone.addEventListener("pointercancel", lookEnd);
+/** Aim-stick turn rate (Urban Front: 2.5 / 1.7 rad/s at full deflection), scaled by sensitivity and ADS. */
+function applyAimStick(dt: number): void {
+  if (!sim || !running || paused || !joys.aim.active) return;
+  const k = settings.sensitivity * (input.adsOn || rightMouse ? 0.45 : 1);
+  sim.player.yaw -= joys.aim.x * 2.5 * dt * k;
+  sim.player.pitch = Math.max(-1.35, Math.min(1.35, sim.player.pitch - joys.aim.y * 1.7 * dt * k));
+}
 window.addEventListener("mousemove", (e) => {
   if (document.pointerLockElement === canvas) look(e.movementX, e.movementY, 0.0024);
 });
@@ -350,30 +396,74 @@ document.addEventListener("pointerlockchange", () => {
   if (!document.pointerLockElement && running && sim?.phase === "playing" && !paused && !touch) setPaused(true);
 });
 
-function holdButton(id: string, set: (on: boolean) => void): void {
+/** Buttons: Touch.identifier tracked touchstart (passive:false) for phones, pointer events for the mouse only. */
+function bindButton(id: string, down: () => void, up?: () => void, drag?: boolean): void {
   const el = $(id);
-  el.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    el.setPointerCapture(e.pointerId);
+  let tid = -1;
+  let lx = 0;
+  let ly = 0;
+  const press = (): void => {
     el.classList.add("active");
-    set(true);
-  });
-  const up = (): void => {
-    el.classList.remove("active");
-    set(false);
+    down();
   };
-  el.addEventListener("pointerup", up);
-  el.addEventListener("pointercancel", up);
+  const release = (): void => {
+    el.classList.remove("active");
+    up?.();
+  };
+  el.addEventListener(
+    "touchstart",
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const t = e.changedTouches[0];
+      if (!t || tid >= 0) return;
+      tid = t.identifier;
+      lx = t.clientX;
+      ly = t.clientY;
+      press();
+    },
+    { passive: false },
+  );
+  const track = (end: boolean) => (e: TouchEvent) => {
+    if (tid < 0) return;
+    for (const t of Array.from(e.changedTouches)) {
+      if (t.identifier !== tid) continue;
+      e.preventDefault();
+      if (end) {
+        tid = -1;
+        release();
+      } else {
+        // FIRE is draggable like Urban Front: sliding the firing finger turns the camera.
+        if (drag) look(t.clientX - lx, t.clientY - ly, 0.0042);
+        lx = t.clientX;
+        ly = t.clientY;
+      }
+    }
+  };
+  window.addEventListener("touchmove", track(false), { passive: false });
+  window.addEventListener("touchend", track(true), { passive: false });
+  window.addEventListener("touchcancel", track(true), { passive: false });
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse") return;
+    e.preventDefault();
+    press();
+  });
+  el.addEventListener("pointerup", (e) => {
+    if (e.pointerType === "mouse") release();
+  });
+  el.addEventListener("pointerleave", (e) => {
+    if (e.pointerType === "mouse" && el.classList.contains("active")) release();
+  });
 }
-holdButton("btn-fire", (on) => (input.fireBtn = on));
+function holdButton(id: string, set: (on: boolean) => void, drag = false): void {
+  bindButton(id, () => set(true), () => set(false), drag);
+}
+function tapButton(id: string, fn: () => void): void {
+  bindButton(id, fn);
+}
+holdButton("btn-fire", (on) => (input.fireBtn = on), true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
 holdButton("btn-sprint", (on) => (input.sprintBtn = on));
-function tapButton(id: string, fn: () => void): void {
-  $(id).addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    fn();
-  });
-}
 tapButton("btn-reload", () => (input.reloadQueued = true));
 tapButton("btn-swap", () => (input.swapQueued = true));
 tapButton("btn-nade", () => (input.nadeQueued = true));
@@ -385,18 +475,9 @@ tapButton("btn-crouch", () => {
   input.crouchOn = !input.crouchOn;
   $("btn-crouch").classList.toggle("on", input.crouchOn);
 });
-$("btn-jump").addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  input.jumpQueued = true;
-});
-$("btn-cam").addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  thirdPerson = !thirdPerson;
-});
-$("btn-pause").addEventListener("pointerdown", (e) => {
-  e.preventDefault();
-  setPaused(true);
-});
+tapButton("btn-jump", () => (input.jumpQueued = true));
+tapButton("btn-cam", () => (thirdPerson = !thirdPerson));
+tapButton("btn-pause", () => setPaused(true));
 window.addEventListener("keydown", (e) => {
   input.keys.add(e.code);
   if (e.code === "Space") input.jumpQueued = true;
@@ -708,6 +789,7 @@ function frame(now: number): void {
   }
   const qp = qualityParams(settings.quality);
   if (running && !paused && sim.phase === "playing") {
+    applyAimStick(dt);
     buildControls();
     sim.crowd.nearRadius = qp.nearRadius;
     const t0 = performance.now();
@@ -788,6 +870,9 @@ if ("serviceWorker" in navigator && import.meta.env.PROD) {
 
 window.__ZRT__ = {
   ready: true,
+  input,
+  joys,
+  ctl,
   get sim() {
     return sim;
   },
