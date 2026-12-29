@@ -181,6 +181,11 @@ export function markerVisible(diff: Difficulty, dist: number, mapSize = MAP_SIZE
   return false;
 }
 
+/** Zombie dots on the minimap: Easy only (Medium and Hard show none). */
+export function minimapShowsZombies(diff: Difficulty): boolean {
+  return diff === "easy";
+}
+
 /** Movement speed by actor role; the zombie hunting speed is exactly twice the civilian fleeing speed. */
 export function speedOf(kind: "civilian" | "zombie", mode: "calm" | "run"): number {
   if (kind === "civilian") return mode === "run" ? CIV_SPEED : CIV_WALK;

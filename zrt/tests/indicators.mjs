@@ -30,5 +30,9 @@ check(fl.length === 1 && fl[0].bin === 2 && fl[0].flash, "tag flash only within 
 const many = Array.from({ length: 200 }, (_, i) => ({ x: Math.cos(i) * 50, z: Math.sin(i) * 50 }));
 check(I.buildIndicators("easy", M, P, many).length <= 8, "max 8 segments");
 
+const C = await load("/zrt/src/config.ts");
+check(C.minimapShowsZombies("easy"), "easy shows zombie dots on the minimap");
+check(!C.minimapShowsZombies("medium") && !C.minimapShowsZombies("hard"), "medium/hard show no minimap zombie dots");
+
 await server.close();
 finish("indicators");

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { DEFAULT_POPULATION, MAX_ACTORS, RULES, STRESS_MAX, STRESS_MIN, DIFFICULTIES, type Difficulty } from "./config";
+import { DEFAULT_POPULATION, MAX_ACTORS, RULES, minimapShowsZombies, STRESS_MAX, STRESS_MIN, DIFFICULTIES, type Difficulty } from "./config";
 import { generateMap } from "./map/gen";
 import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
@@ -614,7 +614,15 @@ function drawMinimap(s: Sim, t: number): void {
   mctx.drawImage(miniBg, 0, 0);
   const px = (s.player.x + 200) * sc;
   const pz = (s.player.z + 200) * sc;
-  // No zombie dots on the minimap: zombies are only shown as direction segments around the crosshair.
+  // Easy only: small red dots for every zombie. Medium/Hard show none (reticle segments only).
+  if (minimapShowsZombies(s.difficulty)) {
+    const c = s.crowd;
+    mctx.fillStyle = "#ff3b3b";
+    for (let i = 0; i < c.count; i++) {
+      if (c.kind[i] !== KIND_ZOMBIE) continue;
+      mctx.fillRect((c.x[i] + 200) * sc - 1.5, (c.z[i] + 200) * sc - 1.5, 3, 3);
+    }
+  }
   void t;
   mctx.fillStyle = "#4da3ff";
   for (const b of s.bots) {
