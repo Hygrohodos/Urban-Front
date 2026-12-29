@@ -53,7 +53,7 @@ try {
   // 1. No overlay: the zones are what a finger hits at rest.
   const hit = (x, y) => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.id, [x, y]);
   check((await hit(80, 280)) === "stick-zone", "stick zone is covered by another element at (80,280): " + (await hit(80, 280)));
-  check((await hit(400, 180)) === "look-zone", "look zone is covered by another element at (400,180): " + (await hit(400, 180)));
+  check((await hit(400, 180)) === "aim-zone", "look zone is covered by another element at (400,180): " + (await hit(400, 180)));
   const ringsVisible = await page.evaluate(() => ["stick-base", "aim-base"].every((id) => getComputedStyle(document.getElementById(id)).display !== "none"));
   check(ringsVisible, "joystick rings are not visible at rest");
 
@@ -128,7 +128,7 @@ try {
       .filter((el) => {
         const cs = getComputedStyle(el);
         if (cs.display === "none" || cs.pointerEvents === "none" || cs.visibility === "hidden") return false;
-        if (["stick-zone", "look-zone", "hud", "app", "view", "pings"].includes(el.id) || el === document.body) return false;
+        if (["stick-zone", "aim-zone", "hud", "app", "view", "pings", "touch"].includes(el.id) || el === document.body) return false;
         const r = el.getBoundingClientRect();
         return r.width > innerWidth * 0.5 && r.height > innerHeight * 0.5;
       })

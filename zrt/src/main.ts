@@ -277,7 +277,7 @@ stressPop.addEventListener("change", () => {
 
 // ------------------------------------------------------------------ input
 const stickZone = $("stick-zone");
-const lookZone = $("look-zone");
+const lookZone = $("aim-zone");
 
 // Joysticks: native Touch Events tracked by Touch.identifier (same as Urban Front); pointer events are mouse-only.
 // st.id: -1 idle, otherwise Touch.identifier.
@@ -461,7 +461,13 @@ function holdButton(id: string, set: (on: boolean) => void, drag = false): void 
 function tapButton(id: string, fn: () => void): void {
   bindButton(id, fn);
 }
-holdButton("btn-fire", (on) => (input.fireBtn = on), true);
+let fireHeld = 0;
+const setFire = (on: boolean): void => {
+  fireHeld = Math.max(0, fireHeld + (on ? 1 : -1));
+  input.fireBtn = fireHeld > 0;
+};
+holdButton("btn-fire", setFire, true);
+holdButton("btn-fire-left", setFire, true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
 holdButton("btn-sprint", (on) => (input.sprintBtn = on));
 tapButton("btn-reload", () => (input.reloadQueued = true));
@@ -504,7 +510,7 @@ window.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setPaused(true);
 });
-for (const id of ["stick-zone", "look-zone"]) $(id).addEventListener("contextmenu", (e) => e.preventDefault());
+for (const id of ["stick-zone", "aim-zone"]) $(id).addEventListener("contextmenu", (e) => e.preventDefault());
 
 function buildControls(): void {
   const k = input.keys;
