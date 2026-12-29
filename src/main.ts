@@ -356,7 +356,11 @@ function onMatchEnd(stats: MatchStats, next: SaveData): void {
     <div><span>Bases captured</span><strong>${stats.captures}</strong></div>
     <div><span>Soldiers eliminated</span><strong>${stats.botKills}</strong></div>
     <div><span>Commanders eliminated</span><strong>${stats.commanderKills}</strong></div>
-    <div><span>Coins earned</span><strong>${stats.coins}</strong></div>
+    <div><span>Coins: kills</span><strong>${stats.coinBreakdown.kills}</strong></div>
+    <div><span>Coins: base captures</span><strong>${stats.coinBreakdown.captures}</strong></div>
+    <div><span>Coins: ${stats.won ? "victory" : "match result"}</span><strong>${stats.coinBreakdown.result}</strong></div>
+    <div><span>Coins: early victory time bonus</span><strong>${stats.coinBreakdown.timeBonus}</strong></div>
+    <div><span>Coins earned (max 50)</span><strong>${stats.coins}</strong></div>
     <div><span>Coin balance</span><strong>${save.coins}</strong></div>`
   }`;
 }

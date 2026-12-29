@@ -36,7 +36,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burst: 0,
     projectile: false,
     splash: 0,
-    unlockCost: 80,
+    unlockCost: 200,
     shop: true,
   },
   shotgun: {
@@ -55,7 +55,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burst: 0,
     projectile: false,
     splash: 0,
-    unlockCost: 160,
+    unlockCost: 400,
     shop: true,
   },
   burst: {
@@ -74,7 +74,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burst: 3,
     projectile: false,
     splash: 0,
-    unlockCost: 260,
+    unlockCost: 700,
     shop: true,
   },
   lmg: {
@@ -93,7 +93,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     burst: 0,
     projectile: false,
     splash: 0,
-    unlockCost: 400,
+    unlockCost: 1100,
     shop: true,
   },
   sniper: {
@@ -158,12 +158,12 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 export const SHOP_WEAPONS: WeaponId[] = ["rifle", "carbine", "shotgun", "burst", "lmg"];
 
 export const UPGRADES: UpgradeDef[] = [
-  { id: "health", name: "Max Health", blurb: "+12 HP per rank", max: 5, costs: [40, 80, 140, 220, 320] },
-  { id: "shield", name: "Max Shield", blurb: "+10 shield capacity", max: 5, costs: [40, 80, 140, 220, 320] },
-  { id: "speed", name: "Move Speed", blurb: "+4% movement", max: 5, costs: [35, 70, 120, 190, 280] },
-  { id: "capture", name: "Capture Speed", blurb: "+8% capture rate", max: 5, costs: [45, 90, 150, 230, 340] },
-  { id: "spawn", name: "Bot Support", blurb: "Faster Blue soldiers", max: 5, costs: [50, 100, 170, 260, 380] },
-  { id: "coins", name: "Coin Multiplier", blurb: "+10% coins earned", max: 5, costs: [60, 120, 200, 300, 420] },
+  { id: "health", name: "Max Health", blurb: "+12 HP per rank", max: 5, costs: [100, 200, 350, 550, 800] },
+  { id: "shield", name: "Max Shield", blurb: "+10 shield capacity", max: 5, costs: [100, 200, 350, 550, 800] },
+  { id: "speed", name: "Move Speed", blurb: "+4% movement", max: 5, costs: [90, 180, 300, 480, 700] },
+  { id: "capture", name: "Capture Speed", blurb: "+8% capture rate", max: 5, costs: [110, 220, 380, 580, 850] },
+  { id: "spawn", name: "Bot Support", blurb: "Faster Blue soldiers", max: 5, costs: [125, 250, 425, 650, 950] },
+  { id: "coins", name: "Coin Multiplier", blurb: "+10% coins earned (50/match cap still applies)", max: 5, costs: [150, 300, 500, 750, 1050] },
 ];
 
 export const DIFFICULTY_KEY = "urban-front-difficulty";

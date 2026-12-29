@@ -34,8 +34,25 @@ export interface MatchStats {
   botKills: number;
   commanderKills: number;
   coins: number;
+  /** Coin breakdown for the post-match summary. `coins` is the capped total. */
+  coinBreakdown: { kills: number; captures: number; result: number; timeBonus: number };
   won: boolean;
 }
+
+/** Hard cap on coins earned in one match. */
+export const MATCH_COIN_CAP = 50;
+/** Bot kills stop paying after this many coins, so farming bots can't fill the cap alone. */
+const BOT_KILL_COIN_CAP = 10;
+/** Max early-victory bonus (scaled by the fraction of the 10-minute timer left). */
+const EARLY_WIN_BONUS_MAX = 12;
+const emptyStats = (): MatchStats => ({
+  captures: 0,
+  botKills: 0,
+  commanderKills: 0,
+  coins: 0,
+  coinBreakdown: { kills: 0, captures: 0, result: 0, timeBonus: 0 },
+  won: false,
+});
 
 export interface GameOptions {
   aiDuel?: boolean;
@@ -386,7 +403,7 @@ const JUMP_HEIGHT = 0.5 * ONE_STORY_HEIGHT;
 const JUMP_SPEED = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
 const MANTLE_MAX = 0.75 * ONE_STORY_HEIGHT;
 const STEP_HEIGHT = 0.48;
-const TURRET_RANGE = 19;
+const TURRET_RANGE = 25; // was 19 (+30%)
 const AUTOFIRE_KEY = "urban-front-autofire";
 const TURRET_DAMAGE = 4.2;
 const TURRET_HP = 92;
@@ -530,7 +547,7 @@ export class Game {
   private hurtTimer = 0;
   private playerRespawn = 0;
   private commanderRespawn = 0;
-  private stats: MatchStats = { captures: 0, botKills: 0, commanderKills: 0, coins: 0, won: false };
+  private stats: MatchStats = emptyStats();
   private viewmodel = makeViewmodel();
   private viewFlash = 0;
   private sky: THREE.Mesh;
@@ -1262,7 +1279,7 @@ export class Game {
     this.coverShots = 0;
     this.coverReloads = 0;
     this.unmannedTurretShots = 0;
-    this.stats = { captures: 0, botKills: 0, commanderKills: 0, coins: 0, won: false };
+    this.stats = emptyStats();
     this.score = {
       blue: { captures: 0, commanderKills: 0, botKills: 0, commanderDeaths: 0, hqBonus: 0 },
       red: { captures: 0, commanderKills: 0, botKills: 0, commanderDeaths: 0, hqBonus: 0 },
@@ -1832,7 +1849,19 @@ export class Game {
       });
     };
     tap("btn-reload", () => this.reload());
-    tap("btn-view", () => this.toggleView());
+    // View toggle sits in the HUD tools row, clear of the joystick zones. Touch and pointer both bind, de-duplicated.
+    let lastViewTap = 0;
+    const viewTap = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = performance.now();
+      if (now - lastViewTap < 350) return;
+      lastViewTap = now;
+      this.audio.unlock();
+      this.toggleView();
+    };
+    $("btn-view").addEventListener("touchstart", viewTap, { passive: false });
+    $("btn-view").addEventListener("pointerdown", viewTap);
     tap("btn-ads", () => this.toggleAds());
     tap("btn-crouch", () => this.toggleCrouch());
     tap("btn-streak", () => this.useStreak());
@@ -1891,7 +1920,7 @@ export class Game {
     e.preventDefault();
     const st = kind === "stick" ? this.stick : this.aim;
     const t = e.changedTouches[0];
-    if (st.active || !t) return;
+    if (st.active || !t || this.mortarOverlay.visible) return;
     st.active = true;
     st.id = t.identifier;
     this.audio.unlock();
@@ -2839,7 +2868,7 @@ export class Game {
       this.commanderRespawn = COMMANDER_RESPAWN;
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.commanderKills += 1;
-        this.award(50, "Commander down");
+        this.award(3, "Commander down", "kills");
       }
       this.announce("Enemy commander eliminated.");
     } else {
@@ -2849,7 +2878,8 @@ export class Game {
       );
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.botKills += 1;
-        this.award(8, "Eliminated");
+        // Bot kills pay 1 coin each, up to BOT_KILL_COIN_CAP in total.
+        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(1, "Eliminated", "kills");
       }
     }
   }
@@ -5185,7 +5215,7 @@ export class Game {
         }
         if (faction === "blue") {
           this.stats.captures += 1;
-          this.award(base.def.home ? 80 : 40, "Base captured");
+          this.award(base.def.home ? 6 : 3, "Base captured", "captures");
         }
         this.refreshLocks();
         this.resetBaseTurrets(base.def.id);
@@ -6516,7 +6546,12 @@ export class Game {
         this.log("end", `${won ? "Blue" : "Red"} captured the enemy headquarters. Match over. Score ${blue.total} to ${red.total}.`);
       }
     } else {
-      this.award(won ? 120 : 20, won ? "Victory" : "Defeat");
+      this.award(won ? 8 : 1, won ? "Victory" : "Defeat", "result");
+      if (won && this.time < MATCH_SECONDS) {
+        // Early Victory Time Bonus: proportional to the share of the 10-minute timer left.
+        const bonus = Math.round(EARLY_WIN_BONUS_MAX * (1 - this.time / MATCH_SECONDS));
+        if (bonus > 0) this.award(bonus, "Early victory", "timeBonus");
+      }
       writeSave(this.save);
       this.log("end", `${won ? "Blue" : "Red"} wins. Score ${blue.total} to ${red.total}.`);
     }
@@ -6587,11 +6622,15 @@ export class Game {
     return `${minutes}:${seconds.toString().padStart(2, "0")}`;
   }
 
-  private award(base: number, label: string): void {
+  /** Add match coins, enforcing the per-match cap. The coin-multiplier upgrade applies but cannot exceed the cap. */
+  private award(base: number, label: string, kind: keyof MatchStats["coinBreakdown"]): void {
     if (this.spectator()) return;
-    const amount = Math.round(base * coinMultiplier(this.save));
+    const wanted = Math.round(base * coinMultiplier(this.save));
+    const amount = Math.max(0, Math.min(wanted, MATCH_COIN_CAP - this.stats.coins));
+    if (amount <= 0) return;
     this.save.coins += amount;
     this.stats.coins += amount;
+    this.stats.coinBreakdown[kind] += amount;
     writeSave(this.save);
     this.floater(`+${amount} ${label}`);
   }
@@ -7087,7 +7126,6 @@ export class Game {
         : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
-    $("hud-coins").textContent = String(this.save.coins);
     $("match-clock").textContent = this.clockText();
     const blueScore = this.teamScore("blue", true);
     const redScore = this.teamScore("red", true);
