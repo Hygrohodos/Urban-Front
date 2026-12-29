@@ -8,7 +8,14 @@ import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./m
 import { buildMap } from "./maps";
 import { AiTraversal, CHUTE_FALL, glideSpeed, makeCanopy, ZIP_SPEED } from "./systems/traversal";
 import { LampRig, timeOfDay } from "./world/lights";
+import { isLethalFall } from "./systems/fall";
 import {
+  ARTILLERY_BLAST_RADIUS,
+  ARTILLERY_RADIUS,
+  ARTILLERY_SECONDS,
+  ARTILLERY_SHELLS,
+  artilleryScatter,
+  type MortarShell,
   MORTAR_BLAST_DAMAGE,
   MORTAR_BLAST_RADIUS,
   MORTAR_RELOAD_AFTER_IMPACT,
@@ -26,7 +33,7 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, DEATH_FALL, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
@@ -352,6 +359,9 @@ interface ReplayVisual {
   scaleY: number;
   gunPitch: number;
   flash: boolean;
+  gunVisible: boolean;
+  rigRotX: number;
+  rigPos: [number, number, number];
 }
 
 interface GrenadeState {
@@ -446,6 +456,9 @@ const SQUAD_MAX = 4;
 const UAV_SECONDS = 15;
 const MINIGUN_SPINUP = 0.3;
 const STREAK_UAV = 3;
+const STREAK_ARTILLERY = 12;
+/** Artillery shell flight time in seconds (fired from the player's HQ side). */
+const ARTILLERY_FLIGHT = 3;
 const STREAK_MINIGUN = 5;
 const FEED_SECONDS = 5;
 const FEED_MAX = 5;
@@ -624,6 +637,12 @@ export class Game {
   private streak = 0;
   private uavReady = false;
   private minigunReady = false;
+  private artilleryReady = false;
+  private artilleryOpen = false;
+  private artilleryAim = { x: 0, z: 0 };
+  /** Active barrages (shell launch schedule) and shells in flight. Bots never get or use these. */
+  private barrages: Array<{ cx: number; cz: number; t: number; fired: number; ox: number; oz: number }> = [];
+  private artyShells: MortarShell[] = [];
   /** Loadout weapons held aside while the streak minigun is equipped. */
   private minigunSaved: { weapons: WeaponState[]; slot: number } | null = null;
   private minigunSpinT = 0;
@@ -644,7 +663,10 @@ export class Game {
   private flashLife = 0;
   private aiTravel!: AiTraversal;
   private aiHops = new Map<number, number>();
-  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number }>();
+  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number; fetch?: boolean }>();
+  /** Parachutes are single use. AI actors that carry one, and those whose spawn kit was already decided. */
+  private aiChutes = new Set<number>();
+  private aiKitChecked = new Set<number>();
   private inTravelSteer = false;
   private ladderIntent = new Map<number, { baseId: string; t: number }>();
   /** Parachute state for the player. */
@@ -1258,6 +1280,11 @@ export class Game {
     this.mortars = [];
     this.mannedMortar = null;
     this.mortarOverlay.close();
+    for (const shell of this.artyShells) this.scene.remove(shell.mesh);
+    this.artyShells = [];
+    this.barrages = [];
+    this.artilleryOpen = false;
+    this.artilleryReady = false;
     this.bots = [];
     this.bases = [];
     this.pickups = [];
@@ -1352,6 +1379,8 @@ export class Game {
     this.aiTravel.clear();
     this.aiWalk.clear();
     this.aiHops.clear();
+    this.aiChutes.clear();
+    this.aiKitChecked.clear();
     this.sprinting = false;
     this.jumpPeak = 0;
     this.trackingJump = false;
@@ -1687,6 +1716,8 @@ export class Game {
 
   /** Vertical speed of AI actors that are falling (gravity settle). */
   private fallVy = new Map<number, number>();
+  /** Height at which each currently falling AI actor started its free fall. */
+  private fallFrom = new Map<number, number>();
 
   /**
    * Pick a walkable spawn spot around a base centre that is clear of colliders, turrets and other living actors,
@@ -1725,10 +1756,21 @@ export class Game {
       }
       const support = this.supportHeight(a.x, a.z, a.y);
       if (a.y > support + 0.03) {
+        if (!this.fallVy.has(a.id)) this.fallFrom.set(a.id, a.y);
         const vy = (this.fallVy.get(a.id) ?? 0) - GRAVITY * dt;
         this.fallVy.set(a.id, vy);
         a.y = Math.max(support, a.y + vy * dt);
-        if (a.y <= support) this.fallVy.delete(a.id);
+        if (a.y <= support) {
+          this.fallVy.delete(a.id);
+          const from = this.fallFrom.get(a.id) ?? a.y;
+          this.fallFrom.delete(a.id);
+          // Free fall of two stories or more is lethal (scripted traversals never reach this code).
+          if (isLethalFall(from, a.y)) {
+            a.model.root.position.y = a.y;
+            this.fallKill(a);
+            continue;
+          }
+        }
       } else {
         this.fallVy.delete(a.id);
         if (a.y < support && support - a.y <= STEP_HEIGHT + 0.02) a.y = support;
@@ -1961,9 +2003,9 @@ export class Game {
     $("btn-action").addEventListener("pointerup", releaseAction);
     $("btn-action").addEventListener("pointercancel", releaseAction);
     $("btn-action").addEventListener("pointerleave", releaseAction);
-    this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
-    this.mortarOverlay.onFire = () => this.fireMortar();
-    this.mortarOverlay.onExit = () => this.exitMortar();
+    this.mortarOverlay.onAim = (x, z) => (this.artilleryOpen ? this.aimArtillery(x, z) : this.aimMortar(x, z));
+    this.mortarOverlay.onFire = () => (this.artilleryOpen ? this.fireArtillery() : this.fireMortar());
+    this.mortarOverlay.onExit = () => (this.artilleryOpen ? this.cancelArtillery() : this.exitMortar());
     const tap = (id: string, fn: () => void) => {
       $(id).addEventListener("pointerdown", (e) => {
         e.preventDefault();
@@ -2282,6 +2324,17 @@ export class Game {
       this.playerRespawn -= dt;
       if (!this.spectator()) this.keepSpawnChoice();
       if (this.playerRespawn <= 0) this.respawnPlayer();
+      return;
+    }
+    if (this.artilleryOpen) {
+      // Targeting map is open: movement and weapons are locked, but there is no invulnerability or healing.
+      this.actionHeld = false;
+      this.jumpQueued = false;
+      this.player.yaw = this.yaw;
+      if (this.actionQueued) {
+        this.actionQueued = false;
+        this.cancelArtillery();
+      }
       return;
     }
     if (this.mannedMortar) {
@@ -2736,7 +2789,11 @@ export class Game {
 
   private pushFeed(killer: Actor | null, victim: Actor, weapon: string, head: boolean): void {
     const who = killer && killer.id !== victim.id ? this.actorName(killer) : killer ? "Self" : "Blast";
-    const text = `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
+    // Fall deaths have no killer: "[Fall] Blue Bot".
+    const text =
+      weapon === "fall"
+        ? `[Fall] ${this.actorName(victim)}`
+        : `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
     this.feed.push({ text, killer: killer ? killer.faction : "none", victim: victim.faction, born: this.time });
     if (this.feed.length > FEED_MAX) this.feed.shift();
   }
@@ -2759,6 +2816,10 @@ export class Game {
       this.minigunReady = true;
       this.audio.streak();
       this.alertBanner(`${STREAK_MINIGUN} STREAK — MINIGUN READY (Q)`);
+    } else if (this.streak === STREAK_ARTILLERY) {
+      this.artilleryReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_ARTILLERY} STREAK — ARTILLERY READY (Q)`);
     }
   }
 
@@ -2766,11 +2827,88 @@ export class Game {
     this.streak = 0;
     this.uavReady = false;
     this.minigunReady = false;
+    this.artilleryReady = false;
     this.uavUntil = 0;
   }
 
+  // ---- Artillery Barrage streak (player only; bots never earn or use it) ----
+
+  private openArtillery(): void {
+    if (this.artilleryOpen) return;
+    this.closeChute();
+    this.artilleryOpen = true;
+    this.mouseDown = false;
+    this.fireHeld = false;
+    this.fireLeftHeld = false;
+    this.fireLeftId = -1;
+    $("btn-fire-left").classList.remove("held");
+    this.endJoy("stick");
+    if (!this.artilleryAim.x && !this.artilleryAim.z) this.artilleryAim = { x: this.player.x, z: this.player.z };
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.mortarOverlay.openArtillery(this.city.half);
+  }
+
+  /** Close the map and keep the streak unused. */
+  private cancelArtillery(): void {
+    if (!this.artilleryOpen) return;
+    this.artilleryOpen = false;
+    this.mortarOverlay.close();
+  }
+
+  private aimArtillery(x: number, z: number): void {
+    if (!this.artilleryOpen) return;
+    const lim = this.city.half - 1.2;
+    this.artilleryAim = { x: Math.max(-lim, Math.min(lim, x)), z: Math.max(-lim, Math.min(lim, z)) };
+  }
+
+  private fireArtillery(): void {
+    if (!this.artilleryOpen || !this.artilleryReady || !this.player.alive) return;
+    this.artilleryReady = false;
+    this.artilleryOpen = false;
+    this.mortarOverlay.close();
+    const hq = this.city.bases.find((b) => b.home === "blue");
+    this.barrages.push({ cx: this.artilleryAim.x, cz: this.artilleryAim.z, t: 0, fired: 0, ox: hq?.x ?? 0, oz: hq?.z ?? -54 });
+    this.alertBanner(`ARTILLERY INBOUND — ${ARTILLERY_SHELLS} SHELLS`);
+    this.log("artillery", `Barrage called on ${this.artilleryAim.x.toFixed(1)},${this.artilleryAim.z.toFixed(1)}.`);
+  }
+
+  private updateArtillery(dt: number): void {
+    const point = { x: 0, y: 0, z: 0 };
+    const spacing = ARTILLERY_SECONDS / ARTILLERY_SHELLS;
+    for (const b of this.barrages) {
+      b.t += dt;
+      while (b.fired < ARTILLERY_SHELLS && b.t >= b.fired * spacing) {
+        b.fired += 1;
+        const target = artilleryScatter(b.cx, b.cz, ARTILLERY_RADIUS, Math.random(), Math.random());
+        const lim = this.city.half - 1.2;
+        const tx = Math.max(-lim, Math.min(lim, target.x));
+        const tz = Math.max(-lim, Math.min(lim, target.z));
+        const mesh = makeGrenadeMesh();
+        mesh.position.set(b.ox, 1.4, b.oz);
+        this.scene.add(mesh);
+        const dist = Math.hypot(tx - b.ox, tz - b.oz);
+        this.artyShells.push({ mesh, sx: b.ox, sy: 1.4, sz: b.oz, tx, tz, t: 0, duration: ARTILLERY_FLIGHT, peak: shellPeak(dist) });
+        this.audio.gun("rocket");
+        this.incomingShell(tx, tz, ARTILLERY_FLIGHT);
+      }
+    }
+    this.barrages = this.barrages.filter((b) => b.fired < ARTILLERY_SHELLS);
+    this.artyShells = this.artyShells.filter((shell) => {
+      shell.t += dt;
+      shellPosition(shell, point);
+      shell.mesh.position.set(point.x, point.y, point.z);
+      shell.mesh.rotation.x += dt * 6;
+      shell.mesh.rotation.z += dt * 4;
+      if (shell.t < shell.duration) return true;
+      this.scene.remove(shell.mesh);
+      // Same shell and damage as the HQ mortars, with a wider blast. Friendly fire follows the mortar rules.
+      this.blastAt(shell.tx, 0.48, shell.tz, ARTILLERY_BLAST_RADIUS, MORTAR_BLAST_DAMAGE, true, "blue", "artillery", this.player?.id ?? 0);
+      return false;
+    });
+  }
+
   useStreak(): void {
-    if (!this.player?.alive || this.spectator()) return;
+    if (!this.player?.alive || this.spectator() || this.artilleryOpen) return;
     if (this.uavReady) {
       this.uavReady = false;
       this.uavUntil = this.time + UAV_SECONDS;
@@ -2783,6 +2921,12 @@ export class Game {
       }
       this.minigunReady = false;
       this.equipMinigun();
+    } else if (this.artilleryReady) {
+      if (this.mannedTurret || this.mannedMortar) {
+        this.announce("Leave the turret or mortar to call artillery.");
+        return;
+      }
+      this.openArtillery();
     }
   }
 
@@ -3005,6 +3149,8 @@ export class Game {
     target.alive = false;
     target.hp = 0;
     this.aiTravel.cancel(target.id);
+    this.aiChutes.delete(target.id);
+    this.aiKitChecked.delete(target.id);
     // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
@@ -3046,8 +3192,10 @@ export class Game {
       this.playerRespawn = PLAYER_RESPAWN;
       this.spawnChoice = this.defaultSpawnId("blue");
       this.spawnPickerKey = "";
-      this.beginKillCam();
-      this.announce("You were eliminated. Choose a friendly base.");
+      // Fall deaths have no killer, so the Kill Cam is skipped and the respawn screen comes straight up.
+      if (this.pendingBlow?.weapon === "fall") this.killCam = null;
+      else this.beginKillCam();
+      this.announce(this.pendingBlow?.weapon === "fall" ? "You fell to your death. Choose a friendly base." : "You were eliminated. Choose a friendly base.");
     } else if (target.kind === "commander") {
       this.commanderRespawn = COMMANDER_RESPAWN;
       if (fromPlayer || target.lastHitByPlayer) {
@@ -3066,6 +3214,20 @@ export class Game {
         if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(1, "Eliminated", "kills");
       }
     }
+  }
+
+  /** Lethal landing after a free fall of two stories or more. No killer, no Kill Cam, ignores spawn protection. */
+  private fallKill(target: Actor): void {
+    if (!target.alive) return;
+    target.hp = 0;
+    target.shield = 0;
+    target.lastHitBy = 0;
+    target.lastHitFaction = null;
+    target.lastHitByPlayer = false;
+    this.pendingBlow = { weapon: "fall", damage: target.maxHp };
+    this.kill(target, false);
+    this.pendingBlow = null;
+    this.log("fall", `${this.actorName(target)} died from a fall near ${target.x.toFixed(1)},${target.z.toFixed(1)}.`);
   }
 
   private recordKill(target: Actor): void {
@@ -4693,8 +4855,8 @@ export class Game {
       const walk = this.chooseDeckExit(actor);
       if (walk) {
         // Back-dated so the deck-walk completes immediately and launches.
-        this.aiWalk.set(actor.id, { ...walk, t: this.time - 100 });
-        this.log("stuck", `${actor.label} stuck on a crane deck; forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit.`);
+        this.aiWalk.set(actor.id, { ...walk, t: walk.fetch ? this.time : this.time - 100 });
+        this.log("stuck", `${actor.label} stuck on a crane deck; ${walk.fetch ? "fetching a parachute" : `forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit`}.`);
         return;
       }
     }
@@ -4945,6 +5107,12 @@ export class Game {
    */
   private driveTraversal(actor: Actor, dt: number): boolean {
     if (this.inTravelSteer || (!this.city.craneRoutes.length && !this.city.dropPoints.length)) return false;
+    // Spawn kit: actors that spawn on a crane deck carry one parachute; others must collect one at a station.
+    if (!this.aiKitChecked.has(actor.id)) {
+      this.aiKitChecked.add(actor.id);
+      if (actor.y > 6 && this.city.chuteStations.length) this.aiChutes.add(actor.id);
+    }
+    if (actor.y > 6 && !this.aiChutes.has(actor.id) && this.atChuteStation(actor)) this.aiChutes.add(actor.id);
     const pose = this.aiTravel.advance(actor.id, dt);
     if (pose) {
       actor.x = pose.x;
@@ -4972,7 +5140,15 @@ export class Game {
         if (!walk) return false;
         this.aiWalk.set(actor.id, walk);
       }
-      if (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6) {
+      if (walk.fetch) {
+        // Walking to a parachute station to pick up a new chute; re-plan the exit once it is in hand.
+        if (this.atChuteStation(actor)) this.aiChutes.add(actor.id);
+        if (this.aiChutes.has(actor.id) || this.time - walk.t > 8) {
+          this.aiWalk.delete(actor.id);
+          return false;
+        }
+      }
+      if (!walk.fetch && (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6)) {
         this.launchFromDeck(actor, walk);
         return this.aiTravel.busy(actor.id);
       }
@@ -5000,7 +5176,11 @@ export class Game {
     return false;
   }
 
-  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number } | null {
+  private atChuteStation(actor: Actor): boolean {
+    return this.city.chuteStations.some((c) => Math.abs(c.y - actor.y) < 1.5 && Math.hypot(c.x - actor.x, c.z - actor.z) < 1.9);
+  }
+
+  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number; fetch?: boolean } | null {
     const hops = this.aiHops.get(actor.id) ?? 0;
     const roll = (actor.id * 37 + Math.floor(this.time / 3)) % 100;
     let station: ZipStation | null = null;
@@ -5013,7 +5193,23 @@ export class Game {
         station = st;
       }
     }
-    if (station && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    const hasChute = this.aiChutes.has(actor.id);
+    // Without a parachute the only drop is lethal, so zip (any time) or go fetch a chute from a station on this deck.
+    if (station && hasChute && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    if (!hasChute) {
+      let pick: { x: number; z: number } | null = null;
+      let pickD = 40;
+      for (const c of this.city.chuteStations) {
+        if (Math.abs(c.y - actor.y) > 1.5) continue;
+        const d = Math.hypot(c.x - actor.x, c.z - actor.z);
+        if (d < pickD) {
+          pickD = d;
+          pick = c;
+        }
+      }
+      if (pick) return { x: pick.x, z: pick.z, t: this.time, kind: "chute", fetch: true };
+      return station ? { x: station.x, z: station.z, t: this.time, kind: "zip", station } : null;
+    }
     let best = -1;
     let bestD = 40;
     this.city.dropPoints.forEach((dp, i) => {
@@ -5042,7 +5238,8 @@ export class Game {
       }
     }
     const dp = walk.dp !== undefined ? this.city.dropPoints[walk.dp] : null;
-    if (!dp) {
+    if (!dp || !this.aiChutes.has(actor.id)) {
+      // No drop point, or no parachute in hand: never jump (a two-story fall is lethal).
       this.aiWalk.delete(actor.id);
       return;
     }
@@ -5056,6 +5253,7 @@ export class Game {
     const jitterZ = ((actor.id * 29) % 7) - 3;
     const lx = pick.x + jitterX * 0.5;
     const lz = pick.z + jitterZ * 0.5;
+    this.aiChutes.delete(actor.id); // consumed as soon as it opens
     this.aiTravel.startChute(actor.id, { x: actor.x, y: actor.y, z: actor.z }, { x: lx, y: this.city.groundHeight(lx, lz), z: lz });
   }
 
@@ -5257,6 +5455,7 @@ export class Game {
         this.player.z += Math.cos(this.yaw) * -0.4;
       } else {
         const climbInput = -iz;
+        this.peakY = this.player.y; // ladders are never a free fall
         this.player.x = this.ladder.x + this.ladder.nx * 0.28;
         this.player.z = this.ladder.z + this.ladder.nz * 0.28;
         this.player.y += climbInput * 3.4 * dt;
@@ -5356,10 +5555,18 @@ export class Game {
           this.vy = 0;
         }
       } else if (this.vy <= 0 && this.player.y <= support + 0.04) {
+        // Free fall of two stories or more kills, unless a parachute is open (zipline and ladder rides reset peakY).
+        const lethal = isLethalFall(this.peakY, support, this.chuteOpen);
         this.player.y = support;
         this.vy = 0;
         this.grounded = true;
         this.trackingJump = false;
+        if (lethal) {
+          this.closeChute();
+          this.place(this.player);
+          this.fallKill(this.player);
+          return;
+        }
       }
       if (this.trackingJump) this.jumpPeak = Math.max(this.jumpPeak, this.player.y - this.jumpStartY);
     }
@@ -5368,6 +5575,7 @@ export class Game {
       this.player.y = this.city.groundHeight(this.player.x, this.player.z);
       this.vy = 0;
       this.grounded = true;
+      this.peakY = this.player.y;
     }
     if (this.chuteOpen && this.grounded) this.closeChute();
     if (this.chuteOpen && this.chuteMesh) {
@@ -5397,6 +5605,7 @@ export class Game {
 
   private openChute(): void {
     this.chuteOpen = true;
+    this.chuteEquipped = false; // single use: consumed as soon as it opens; pick up a new one at a parachute station
     this.chuteMesh = makeCanopy(0xd8742a);
     this.scene.add(this.chuteMesh);
     this.audio.ui();
@@ -5750,6 +5959,7 @@ export class Game {
   }
 
   private exitMortar(): void {
+    if (this.artilleryOpen) this.cancelArtillery();
     if (!this.mannedMortar) return;
     this.mannedMortar = null;
     this.mortarOverlay.close();
@@ -5818,6 +6028,12 @@ export class Game {
       }
       if (pit === this.mannedMortar && pit.phase === "ready") pit.tube.rotation.y = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
     }
+    this.updateArtillery(dt);
+    if (this.artilleryOpen) {
+      const ov = this.overlayData();
+      this.mortarOverlay.draw(this.city, this.artilleryAim, null, ov.units, ov.bases, ov.facing);
+      return;
+    }
     const pit = this.mannedMortar;
     if (!pit) return;
     const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
@@ -5825,6 +6041,16 @@ export class Game {
     const eta = pit.shell ? Math.max(0, pit.shell.duration - pit.shell.t) : 0;
     this.mortarOverlay.setStatus(pit.phase, pit.reload, dist, flight, eta);
     const shellPos = pit.shell ? (shellPosition(pit.shell, point), { x: point.x, z: point.z }) : null;
+    const ov = this.overlayData();
+    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, ov.units, ov.bases, ov.facing);
+  }
+
+  /** Units, bases and player arrow drawn on the full-screen targeting map. */
+  private overlayData(): {
+    units: OverlayUnit[];
+    bases: Array<{ x: number; z: number; color: string; name: string }>;
+    facing: { x: number; z: number; yaw: number } | null;
+  } {
     const units: OverlayUnit[] = [];
     for (const bot of this.bots) if (bot.alive) units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
     for (const unit of this.commanders()) {
@@ -5832,7 +6058,7 @@ export class Game {
     }
     const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
     const facing = this.player.alive ? { x: this.player.x, z: this.player.z, yaw: this.yaw } : null;
-    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases, facing);
+    return { units, bases, facing };
   }
 
   mortarSnapshot(): unknown[] {
@@ -7052,6 +7278,8 @@ export class Game {
     if (weapon === "car") return "Car Explosion";
     if (weapon === "propane" || weapon === "propane-large") return "Propane";
     if (weapon === "rocket") return "Rocket Launcher";
+    if (weapon === "artillery") return "Artillery";
+    if (weapon === "fall") return "Fall";
     return "Impact";
   }
 
@@ -7139,7 +7367,7 @@ export class Game {
       z: this.player.z,
       yaw: Number.isFinite(this.yaw) ? this.yaw : 0,
       pitch: Number.isFinite(this.pitch) ? this.pitch : 0,
-      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar"].includes(weaponKey),
+      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar", "artillery"].includes(weaponKey),
       gun: null,
       gunFlash: false,
     };
@@ -7260,6 +7488,9 @@ export class Game {
         scaleY: actor.model.root.scale.y,
         gunPitch: actor.model.gun.rotation.x,
         flash: actor.model.flash.visible,
+        gunVisible: actor.model.gun.visible,
+        rigRotX: actor.model.anim.rig.rotation.x,
+        rigPos: [actor.model.anim.rig.position.x, actor.model.anim.rig.position.y, actor.model.anim.rig.position.z],
       });
       const pose = this.sampleReplayUnit(sample.frame, sample.next, sample.alpha, actor.id);
       if (!pose || !this.finitePose(pose.x, pose.y, pose.z, pose.yaw, pose.pitch)) {
@@ -7272,8 +7503,19 @@ export class Game {
       actor.model.root.rotation.y = pose.yaw;
       actor.model.gun.rotation.x = -pose.pitch;
       actor.model.flash.visible = pose.flash;
+      // Replay bodies use the recorded pose: upright (never the live dead pose) until the lethal hit, then the fall.
+      const anim = actor.model.anim;
+      const sinceDeath = actor.id === this.player.id ? playTime - this.killCam.deathAt : pose.alive ? -1 : 1;
+      const fallT = sinceDeath <= 0 ? 0 : Math.min(1, sinceDeath / DEATH_FALL);
+      const ease = fallT * fallT * (3 - 2 * fallT);
+      anim.rig.rotation.x = -ease * 1.42;
+      anim.rig.position.set(0, 0.14 * ease, -0.25 * ease);
+      anim.legL.rotation.x = anim.legR.rotation.x = ease * 0.3;
+      anim.armL.rotation.x = anim.armR.rotation.x = -0.9 - 0.4 * ease;
+      anim.torso.rotation.x = 0;
+      actor.model.gun.visible = ease < 0.01;
       const isKiller = this.killCam.killerId === actor.id;
-      const showVictim = actor.id === this.player.id && playTime >= this.killCam.deathAt - 0.35;
+      const showVictim = actor.id === this.player.id;
       actor.model.root.visible = !isKiller && (pose.alive || showVictim);
     }
 
@@ -7422,6 +7664,9 @@ export class Game {
       actor.model.root.scale.y = saved.scaleY;
       actor.model.gun.rotation.x = saved.gunPitch;
       actor.model.flash.visible = saved.flash;
+      actor.model.gun.visible = saved.gunVisible;
+      actor.model.anim.rig.rotation.x = saved.rigRotX;
+      actor.model.anim.rig.position.set(saved.rigPos[0], saved.rigPos[1], saved.rigPos[2]);
     }
     for (const saved of this.replayTurretVisuals) {
       const turret = this.turrets.find((item) => item.id === saved.id);
@@ -7699,12 +7944,14 @@ export class Game {
     $("squad-strip").classList.toggle("hidden", !live || !this.touchMode);
     // Streak button
     const streakBtn = $("btn-streak");
-    const reward = this.uavReady ? "UAV" : this.minigunReady ? "MINIGUN" : "";
+    const reward = this.uavReady ? "UAV" : this.minigunReady ? "MINIGUN" : this.artilleryReady ? "ARTILLERY" : "";
     const uavLeft = Math.max(0, this.uavUntil - this.time);
     streakBtn.classList.toggle("hidden", !live || (!reward && uavLeft <= 0));
     streakBtn.textContent = reward ? `${reward} [Q]` : `UAV ${Math.ceil(uavLeft)}s`;
     streakBtn.classList.toggle("ready", Boolean(reward));
     $("streak-count").textContent = live && this.streak > 0 ? `STREAK ${this.streak}` : "";
+    // Parachutes are single use: shown only while one is carried, cleared as soon as it opens.
+    $("chute-ind").textContent = live && this.chuteEquipped && !this.chuteOpen ? "PARACHUTE" : "";
   }
 
   private enemyRevealed(unit: Actor): boolean {

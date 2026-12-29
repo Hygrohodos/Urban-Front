@@ -127,6 +127,7 @@ export class MortarOverlay {
   private dragging = false;
   private touchId = -1;
   private pit: { x: number; z: number } | null = null;
+  private artillery = false;
   private maxRange = 1;
   private half = 62;
   onAim: (x: number, z: number) => void = () => {};
@@ -203,14 +204,37 @@ export class MortarOverlay {
 
   open(pit: { x: number; z: number }, maxRange: number, half: number): void {
     this.pit = pit;
+    this.artillery = false;
     this.maxRange = maxRange;
     this.half = half;
+    this.setLabels("MORTAR", "FIRE", "EXIT");
     this.root.classList.remove("hidden");
+  }
+
+  /** Artillery targeting: same map, reticle anywhere on the map with the barrage circle around it. */
+  openArtillery(half: number): void {
+    this.pit = null;
+    this.artillery = true;
+    this.half = half;
+    this.setLabels("ARTILLERY BARRAGE", "FIRE ARTILLERY", "CANCEL");
+    this.status.textContent = "TARGET";
+    this.status.dataset.phase = "ready";
+    this.info.textContent = "Drag the reticle anywhere, then FIRE ARTILLERY";
+    this.fireBtn.disabled = false;
+    this.root.classList.remove("hidden");
+  }
+
+  private setLabels(title: string, fire: string, exit: string): void {
+    const t = this.root.querySelector(".mortar-title");
+    if (t) t.textContent = title;
+    this.fireBtn.textContent = fire;
+    this.exitBtn.textContent = exit;
   }
 
   close(): void {
     this.dragging = false;
     this.touchId = -1;
+    this.artillery = false;
     this.root.classList.add("hidden");
   }
 
@@ -252,7 +276,7 @@ export class MortarOverlay {
     bases: Array<{ x: number; z: number; color: string; name: string }>,
     facing: { x: number; z: number; yaw: number } | null = null,
   ): void {
-    if (!this.pit) return;
+    if (!this.pit && !this.artillery) return;
     const ctx = this.canvas.getContext("2d");
     if (!ctx) return;
     const size = this.canvas.width;
@@ -306,27 +330,29 @@ export class MortarOverlay {
       ctx.restore();
     }
 
-    // 60% range boundary.
-    ctx.save();
-    ctx.setLineDash([10, 7]);
-    ctx.strokeStyle = "#ffcf5a";
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(tx(this.pit.x), tz(this.pit.z), this.maxRange * scale, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    if (this.pit) {
+      // 60% range boundary.
+      ctx.save();
+      ctx.setLineDash([10, 7]);
+      ctx.strokeStyle = "#ffcf5a";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(tx(this.pit.x), tz(this.pit.z), this.maxRange * scale, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
 
-    // Pit marker and line to the reticle.
-    ctx.strokeStyle = "rgba(255,255,255,0.45)";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(tx(this.pit.x), tz(this.pit.z));
-    ctx.lineTo(tx(aim.x), tz(aim.z));
-    ctx.stroke();
-    ctx.fillStyle = "#ffffff";
-    ctx.beginPath();
-    ctx.arc(tx(this.pit.x), tz(this.pit.z), 5, 0, Math.PI * 2);
-    ctx.fill();
+      // Pit marker and line to the reticle.
+      ctx.strokeStyle = "rgba(255,255,255,0.45)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(tx(this.pit.x), tz(this.pit.z));
+      ctx.lineTo(tx(aim.x), tz(aim.z));
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(tx(this.pit.x), tz(this.pit.z), 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     if (shell) {
       ctx.fillStyle = "#ffe08a";
@@ -341,7 +367,19 @@ export class MortarOverlay {
     ctx.strokeStyle = "#ff5a4a";
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.arc(ax, az, MORTAR_BLAST_RADIUS * scale, 0, Math.PI * 2);
+    if (this.artillery) {
+      // Barrage circle (two bases across), dashed, with a faint fill.
+      ctx.save();
+      ctx.setLineDash([8, 6]);
+      ctx.fillStyle = "rgba(255,90,74,0.14)";
+      ctx.beginPath();
+      ctx.arc(ax, az, ARTILLERY_RADIUS * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(ax, az, (this.artillery ? ARTILLERY_BLAST_RADIUS : MORTAR_BLAST_RADIUS) * scale, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
     ctx.arc(ax, az, 14, 0, Math.PI * 2);
@@ -351,4 +389,18 @@ export class MortarOverlay {
     ctx.lineTo(ax, az + 22);
     ctx.stroke();
   }
+}
+
+/** Artillery Barrage streak: mortar shells with a wider blast, 12 over 10s inside a two-base-wide circle. */
+export const ARTILLERY_BLAST_RADIUS = MORTAR_BLAST_RADIUS * 1.75;
+export const ARTILLERY_SHELLS = 12;
+export const ARTILLERY_SECONDS = 10;
+/** Target circle radius: two base capture diameters across (a capture ring has radius ~5.2). */
+export const ARTILLERY_RADIUS = 10.4;
+
+/** A random point inside the barrage circle from two uniform [0,1) samples (area-uniform). */
+export function artilleryScatter(cx: number, cz: number, radius: number, u: number, v: number): { x: number; z: number } {
+  const r = Math.sqrt(u) * radius;
+  const a = v * Math.PI * 2;
+  return { x: cx + Math.cos(a) * r, z: cz + Math.sin(a) * r };
 }
