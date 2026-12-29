@@ -8,7 +8,8 @@
     "dev": "vite --host 127.0.0.1 --port 4173",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "test": "node tests/playtest.mjs"
+    "test": "node tests/playtest.mjs",
+    "test:zrt": "node zrt/tests/run-all.mjs"
   },
   "dependencies": {
     "three": "^0.188.0"

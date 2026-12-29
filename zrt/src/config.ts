@@ -1,0 +1,163 @@
+/** ZRT rules and tuning constants. Pure data + pure functions so the node tests can import them directly. */
+
+export type Difficulty = "easy" | "medium" | "hard";
+export const DIFFICULTIES: Difficulty[] = ["easy", "medium", "hard"];
+
+/** Civilian top speed in m/s. Calm civilians stroll at CIV_WALK. */
+export const CIV_SPEED = 2.4;
+export const CIV_WALK = 1.7;
+/** The headline rule: zombies move twice as fast as civilians. */
+export const ZOMBIE_SPEED = CIV_SPEED * 2;
+/** Zombies that are not hunting shamble at a fraction of full speed. */
+export const ZOMBIE_WANDER = ZOMBIE_SPEED * 0.45;
+export const PLAYER_SPEED = 5.4;
+
+export const MAP_SIZE = 400;
+export const TOUCH_RADIUS = 0.9;
+export const PLAYER_MAX_HP = 100;
+export const ZOMBIE_HP = 100;
+export const ZOMBIE_BITE_COOLDOWN = 0.9;
+export const ZOMBIE_REACH = 1.25;
+
+export const MISSION_BASE_COINS = 200;
+export const FRIENDLY_FIRE_COIN_PENALTY = 3;
+export const MAX_SQUAD = 4;
+export const REINFORCE_STEP = 0.2;
+
+export const BARRICADE_HOLD_SECONDS = 2.2;
+export const BARRICADE_HP = 14;
+export const ZOMBIE_BASH_DPS = 2;
+export const SHUT_DOOR_HP = 3;
+
+export interface DifficultyRules {
+  label: string;
+  /** Damage per zombie hit to the player and squad. Infinity = one bite turns you. */
+  zombieDamage: number;
+  /** Zombie ping visibility on the minimap/HUD. */
+  markers: "all" | "near" | "none";
+  /** How civilians react: early (zombies and panicked civilians), sight (zombies on sight), attack (only at bite range). */
+  reaction: "early" | "sight" | "attack";
+  hideIndoors: boolean;
+  squad: "follow" | "tactical" | "elite";
+  blurb: string;
+}
+
+export const RULES: Record<Difficulty, DifficultyRules> = {
+  easy: {
+    label: "Easy",
+    zombieDamage: 10,
+    markers: "all",
+    reaction: "early",
+    hideIndoors: true,
+    squad: "follow",
+    blurb: "All zombies pinged. 10 dmg/bite. Civilians flee early and hide.",
+  },
+  medium: {
+    label: "Medium",
+    zombieDamage: 25,
+    markers: "near",
+    reaction: "sight",
+    hideIndoors: false,
+    squad: "tactical",
+    blurb: "Nearby zombies pinged. 25 dmg/bite. Civilians flee on sight.",
+  },
+  hard: {
+    label: "Hard",
+    zombieDamage: Infinity,
+    markers: "none",
+    reaction: "attack",
+    hideIndoors: false,
+    squad: "elite",
+    blurb: "No pings. One bite turns you. Civilians only react when bitten at.",
+  },
+};
+
+/** Population-infected percentage (0..100) from counts. */
+export function infectedPercent(everInfected: number, population: number): number {
+  if (population <= 0) return 0;
+  return Math.min(100, (everInfected / population) * 100);
+}
+
+/** Squad bots that should have arrived: one per 20% infected, capped at 4. */
+export function reinforcementsFor(infectedPct: number): number {
+  return Math.max(0, Math.min(MAX_SQUAD, Math.floor((infectedPct + 1e-9) / (REINFORCE_STEP * 100))));
+}
+
+/** 0 = failed, 1 = survived, 2 = 50%+ civilians alive, 3 = 85%+ civilians alive. */
+export function starsFor(survived: boolean, aliveFraction: number): number {
+  if (!survived) return 0;
+  if (aliveFraction >= 0.85) return 3;
+  if (aliveFraction >= 0.5) return 2;
+  return 1;
+}
+
+/** Base reward reduced 1% for every 1% of the population infected. */
+export function coinsFor(base: number, infectedPct: number): number {
+  const keep = 1 - Math.min(100, Math.max(0, infectedPct)) / 100;
+  return Math.max(0, Math.round(base * keep));
+}
+
+export interface MissionResult {
+  survived: boolean;
+  population: number;
+  everInfected: number;
+  civiliansKilled: number;
+  civiliansAlive: number;
+  infectedPct: number;
+  alivePct: number;
+  stars: number;
+  baseCoins: number;
+  infectionPenalty: number;
+  friendlyFirePenalty: number;
+  coins: number;
+  seconds: number;
+}
+
+export function missionResult(
+  survived: boolean,
+  population: number,
+  everInfected: number,
+  civiliansKilled: number,
+  seconds: number,
+): MissionResult {
+  const civiliansAlive = Math.max(0, population - everInfected - civiliansKilled);
+  const infectedPct = infectedPercent(everInfected, population);
+  const aliveFraction = population > 0 ? civiliansAlive / population : 0;
+  const afterInfection = coinsFor(MISSION_BASE_COINS, infectedPct);
+  const friendlyFirePenalty = Math.min(afterInfection, civiliansKilled * FRIENDLY_FIRE_COIN_PENALTY);
+  const coins = survived ? afterInfection - friendlyFirePenalty : 0;
+  return {
+    survived,
+    population,
+    everInfected,
+    civiliansKilled,
+    civiliansAlive,
+    infectedPct,
+    alivePct: aliveFraction * 100,
+    stars: starsFor(survived, aliveFraction),
+    baseCoins: MISSION_BASE_COINS,
+    infectionPenalty: MISSION_BASE_COINS - afterInfection,
+    friendlyFirePenalty,
+    coins,
+    seconds,
+  };
+}
+
+/** Whether a zombie at `dist` metres from the player gets a red ping. Medium = within 20% of the map size. */
+export function markerVisible(diff: Difficulty, dist: number, mapSize = MAP_SIZE): boolean {
+  const m = RULES[diff].markers;
+  if (m === "all") return true;
+  if (m === "near") return dist <= mapSize * 0.2;
+  return false;
+}
+
+/** Movement speed by actor role; the zombie hunting speed is exactly twice the civilian fleeing speed. */
+export function speedOf(kind: "civilian" | "zombie", mode: "calm" | "run"): number {
+  if (kind === "civilian") return mode === "run" ? CIV_SPEED : CIV_WALK;
+  return mode === "run" ? ZOMBIE_SPEED : ZOMBIE_WANDER;
+}
+
+export const STRESS_MIN = 100;
+export const STRESS_MAX = 1000;
+export const DEFAULT_POPULATION = 400;
+export const MAX_ACTORS = 1100;
