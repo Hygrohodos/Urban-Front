@@ -33,6 +33,8 @@ export interface SoldierModel {
   gunBody: THREE.Mesh;
   gunMag: THREE.Mesh;
   gunPump: THREE.Mesh;
+  /** Rotating barrel cluster (minigun only). */
+  gunSpin: THREE.Mesh;
   gunId: WeaponId | null;
 }
 
@@ -197,7 +199,8 @@ export function makeSoldier(faction: Faction, commander = false): SoldierModel {
   const gunBody = part(empty);
   const gunMag = part(empty);
   const gunPump = part(empty);
-  gun.add(gunBody, gunMag, gunPump);
+  const gunSpin = part(empty);
+  gun.add(gunBody, gunMag, gunPump, gunSpin);
   gun.position.set(0.28, 1.2, 0.2);
   root.add(gun);
 
@@ -207,7 +210,7 @@ export function makeSoldier(faction: Faction, commander = false): SoldierModel {
   root.add(flash);
 
   const anim: SoldierAnim = { rig, torso, head, legL, legR, armL, armR, phase: 0, speed: 0, aim: 0.45, lean: 0, crouchK: 0, deadT: 0, reloadT: 0, lastX: NaN, lastY: 0, lastZ: 0 };
-  const model: SoldierModel = { root, body, gun, flash, anim, gunBody, gunMag, gunPump, gunId: null };
+  const model: SoldierModel = { root, body, gun, flash, anim, gunBody, gunMag, gunPump, gunSpin, gunId: null };
   setSoldierWeapon(model, "rifle");
   return model;
 }
@@ -216,6 +219,7 @@ interface SoldierGun {
   body: THREE.BufferGeometry;
   mag: THREE.BufferGeometry | null;
   pump: THREE.BufferGeometry | null;
+  spin: THREE.BufferGeometry | null;
 }
 const soldierGunGeos = new Map<WeaponId, SoldierGun>();
 
@@ -226,7 +230,13 @@ function soldierGun(id: WeaponId): SoldierGun {
     const pick = (tag?: GunTag) => spec.parts.filter((q: GunPart) => q.tag === tag).map((q) => box(q.w, q.h, q.d, q.c, q.x, q.y, q.z));
     const mag = pick("mag");
     const pump = pick("pump");
-    g = { body: segment(pick(undefined)), mag: mag.length ? segment(mag) : null, pump: pump.length ? segment(pump) : null };
+    const spin = pick("spin");
+    g = {
+      body: segment(pick(undefined)),
+      mag: mag.length ? segment(mag) : null,
+      pump: pump.length ? segment(pump) : null,
+      spin: spin.length ? segment(spin) : null,
+    };
     soldierGunGeos.set(id, g);
   }
   return g;
@@ -242,6 +252,9 @@ export function setSoldierWeapon(model: SoldierModel, id: WeaponId): void {
   model.gunMag.visible = Boolean(g.mag);
   if (g.pump) model.gunPump.geometry = g.pump;
   model.gunPump.visible = Boolean(g.pump);
+  if (g.spin) model.gunSpin.geometry = g.spin;
+  model.gunSpin.visible = Boolean(g.spin);
+  model.gunSpin.rotation.z = 0;
   model.flash.position.set(0.28, 1.21, 0.2 + gunSpec(id).muzzle);
 }
 
@@ -265,6 +278,8 @@ export interface SoldierPose {
   reloading: boolean;
   /** 0..1 progress through the current reload (drives the magazine / pump animation). */
   reloadFrac?: number;
+  /** Minigun barrel rotation angle (radians). */
+  spin?: number;
   weapon?: WeaponId;
 }
 
@@ -299,6 +314,7 @@ export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose):
   if (p.weapon) setSoldierWeapon(model, p.weapon);
   model.gun.visible = true;
   applyGunReload(model.gunMag, model.gunPump, p.reloading ? (p.reloadFrac ?? 0) : 0);
+  if (p.spin !== undefined) model.gunSpin.rotation.z = p.spin;
   a.rig.rotation.x = 0;
   a.rig.position.set(0, 0, 0);
 
@@ -380,10 +396,12 @@ export function setViewmodelWeapon(root: THREE.Group, id: WeaponId): void {
   mag.name = "vm-mag";
   const pump = new THREE.Group();
   pump.name = "vm-pump";
+  const spin = new THREE.Group();
+  spin.name = "vm-spin";
   for (const p of spec.parts) {
     const mesh = new THREE.Mesh(vmBox(p.w, p.h, p.d), vmMat(p.c));
     mesh.position.set(p.x, p.y, p.z);
-    (p.tag === "mag" ? mag : p.tag === "pump" ? pump : rig).add(mesh);
+    (p.tag === "mag" ? mag : p.tag === "pump" ? pump : p.tag === "spin" ? spin : rig).add(mesh);
   }
   const hand = new THREE.Mesh(vmBox(0.13, 0.12, 0.17), vmMat(0xc9a48a));
   hand.position.set(0, -0.1, spec.hand);
@@ -393,7 +411,7 @@ export function setViewmodelWeapon(root: THREE.Group, id: WeaponId): void {
   flash.name = "muzzle-flash";
   flash.position.set(0, 0.01, spec.muzzle + 0.04);
   flash.visible = false;
-  rig.add(mag, pump, hand, sleeve, flash);
+  rig.add(mag, pump, spin, hand, sleeve, flash);
   root.add(rig);
 }
 
@@ -401,7 +419,9 @@ export function setViewmodelWeapon(root: THREE.Group, id: WeaponId): void {
  * Pose the viewmodel: `ads` (0..1) slides the sight line to the screen centre; `reload` (0..1, or -1 when not
  * reloading) tilts and lowers the gun while the magazine drops out and is seated again, or the pump cycles.
  */
-export function poseViewmodel(root: THREE.Group, ads: number, reload: number): void {
+export function poseViewmodel(root: THREE.Group, ads: number, reload: number, spinAngle = 0): void {
+  const spinGroup = root.getObjectByName("vm-spin");
+  if (spinGroup) spinGroup.rotation.z = spinAngle;
   const spec = gunSpec((root.userData.weapon as WeaponId) ?? "rifle");
   const hipY = -0.16;
   const adsY = -spec.sight * VM_SCALE - 0.005;

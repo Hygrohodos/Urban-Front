@@ -7,7 +7,8 @@ export type WeaponId =
   | "lmg"
   | "sniper"
   | "rocket"
-  | "sidearm";
+  | "sidearm"
+  | "minigun";
 
 export type PickupKind = "shotgun" | "rocket" | "lmg" | "sniper" | "shield" | "medkit" | "grenade";
 export type UpgradeId = "health" | "shield" | "speed" | "capture" | "spawn" | "coins";

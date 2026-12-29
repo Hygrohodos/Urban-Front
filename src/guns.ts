@@ -5,7 +5,7 @@ import type { WeaponId } from "./types";
  * Parts tagged "mag" (magazine / drum / warhead) and "pump" (pump, bolt) animate during a reload.
  * Used for both the 3rd-person soldier gun and the first-person viewmodel.
  */
-export type GunTag = "mag" | "pump";
+export type GunTag = "mag" | "pump" | "spin";
 export interface GunPart {
   w: number;
   h: number;
@@ -152,6 +152,29 @@ const GUNS: Record<WeaponId, GunSpec> = {
       gp(0.06, 0.14, 0.06, POLYMER, 0, -0.1, 0.1),
       gp(0.06, 0.12, 0.06, POLYMER, 0, -0.1, 0.45),
       gp(0.03, 0.08, 0.1, BLACK, 0, 0.14, 0.3),
+    ],
+  },
+  // Minigun (streak reward): rotating six-barrel cluster ("spin"), ammo box, carry handle, grip.
+  minigun: {
+    muzzle: 0.95,
+    sight: 0.14,
+    hand: 0.3,
+    parts: [
+      gp(0.16, 0.16, 0.34, MATTE, 0, 0, 0.05),
+      gp(0.2, 0.2, 0.08, GUNMETAL, 0, 0, 0.3),
+      gp(0.05, 0.05, 0.62, GUNMETAL, 0.06, 0.06, 0.64, "spin"),
+      gp(0.05, 0.05, 0.62, GUNMETAL, -0.06, 0.06, 0.64, "spin"),
+      gp(0.05, 0.05, 0.62, GUNMETAL, 0.09, -0.01, 0.64, "spin"),
+      gp(0.05, 0.05, 0.62, GUNMETAL, -0.09, -0.01, 0.64, "spin"),
+      gp(0.05, 0.05, 0.62, GUNMETAL, 0.06, -0.08, 0.64, "spin"),
+      gp(0.05, 0.05, 0.62, GUNMETAL, -0.06, -0.08, 0.64, "spin"),
+      gp(0.24, 0.24, 0.05, BLACK, 0, 0, 0.93, "spin"),
+      gp(0.14, 0.2, 0.24, OLIVE, 0.17, -0.06, -0.02),
+      gp(0.03, 0.03, 0.03, BRASS, 0.17, 0.05, -0.02),
+      gp(0.04, 0.08, 0.24, BLACK, 0, 0.14, 0.05),
+      gp(0.2, 0.03, 0.05, BLACK, 0, 0.18, 0.05),
+      gp(0.06, 0.14, 0.06, POLYMER, 0, -0.14, 0.05),
+      gp(0.08, 0.12, 0.2, POLYMER, 0, -0.02, -0.26),
     ],
   },
   // Sidearm: slide over a polymer frame, short grip with the magazine in it.

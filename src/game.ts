@@ -444,8 +444,9 @@ const SPAWN_PROTECT = 2.5;
 const SQUAD_RANGE = 25;
 const SQUAD_MAX = 4;
 const UAV_SECONDS = 15;
+const MINIGUN_SPINUP = 0.3;
 const STREAK_UAV = 3;
-const STREAK_DROP = 5;
+const STREAK_MINIGUN = 5;
 const FEED_SECONDS = 5;
 const FEED_MAX = 5;
 const ARC_SECONDS = 1.4;
@@ -622,7 +623,11 @@ export class Game {
   private squadPoint = { x: 0, z: 0 };
   private streak = 0;
   private uavReady = false;
-  private dropReady = false;
+  private minigunReady = false;
+  /** Loadout weapons held aside while the streak minigun is equipped. */
+  private minigunSaved: { weapons: WeaponState[]; slot: number } | null = null;
+  private minigunSpinT = 0;
+  private minigunAngle = 0;
   private uavUntil = 0;
   private mapId: MapId = "residential";
   private night = false;
@@ -1279,7 +1284,9 @@ export class Game {
     this.squadIds.clear();
     this.streak = 0;
     this.uavReady = false;
-    this.dropReady = false;
+    this.minigunReady = false;
+    this.minigunSaved = null;
+    this.minigunSpinT = 0;
     this.uavUntil = 0;
     this.alertTimer = 0;
     this.baseWatch.clear();
@@ -1752,6 +1759,7 @@ export class Game {
       if (e.code === "Digit1") this.slot = 0;
       if (e.code === "Digit2" && this.weapons[1]) this.slot = 1;
       if (e.code === "Digit3" && this.weapons[2]) this.slot = Math.min(2, this.weapons.length - 1);
+      if (this.hasMinigun()) this.slot = 0;
       if (e.code === "KeyC" && !e.repeat) this.toggleCrouch();
       if (e.code === "Space") {
         e.preventDefault();
@@ -2009,14 +2017,16 @@ export class Game {
   }
 
   toggleCrouch(): boolean {
-    if (!this.player?.alive || this.spectator() || this.mannedTurret) return this.crouch;
+    if (!this.player?.alive || this.spectator() || this.mannedTurret || this.hasMinigun()) return this.crouch;
     this.crouch = !this.crouch;
     this.refreshCrouchButton();
     return this.crouch;
   }
 
   private refreshCrouchButton(): void {
-    document.getElementById("btn-crouch")?.classList.toggle("on", this.crouch);
+    const btn = document.getElementById("btn-crouch");
+    btn?.classList.toggle("on", this.crouch);
+    btn?.classList.toggle("disabled", this.hasMinigun());
   }
 
   /** Zoomed FOV for the active weapon. Sniper gets the tightest scope. */
@@ -2196,6 +2206,7 @@ export class Game {
         sprint: isPlayer && this.sprinting,
         aim: aimed ? 1 : 0.45,
         reloading: a.reload > 0,
+        spin: isPlayer ? this.minigunAngle : undefined,
         weapon: isPlayer ? this.currentWeapon().id : a.weapon,
         reloadFrac: a.reload > 0 ? 1 - a.reload / Math.max(0.2, WEAPONS[isPlayer ? this.currentWeapon().id : a.weapon].reload) : 0,
       });
@@ -2310,7 +2321,7 @@ export class Game {
       }
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     }
-    const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch;
+    const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch && !this.hasMinigun();
     let ix = this.stick.x;
     let iz = this.stick.y;
     const keyed = this.keys.has("KeyA") || this.keys.has("KeyD") || this.keys.has("KeyW") || this.keys.has("KeyS");
@@ -2363,7 +2374,22 @@ export class Game {
     }
     const weapon = this.currentWeapon();
     const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
+    if (weapon.id === "minigun") {
+      // Barrels spin up while the trigger is held and wind down on release.
+      if (wantsFire) {
+        if (this.minigunSpinT <= 0) this.audio.minigunSpin(true);
+        this.minigunSpinT = Math.min(MINIGUN_SPINUP + 0.15, this.minigunSpinT + dt);
+      } else if (this.minigunSpinT > 0) {
+        if (this.minigunSpinT >= MINIGUN_SPINUP) this.audio.minigunSpin(false);
+        this.minigunSpinT = 0;
+      }
+      this.minigunAngle += (this.minigunSpinT / MINIGUN_SPINUP) * (wantsFire ? 28 : 0) * dt;
+    }
     if (wantsFire && this.player.reload <= 0) this.tryFire(this.player, weapon, true);
+    if (weapon.id === "minigun" && weapon.mag <= 0) {
+      this.announce("Minigun empty.");
+      this.endMinigun();
+    }
     this.tryPickup();
     if (this.actionQueued) {
       this.actionQueued = false;
@@ -2380,7 +2406,10 @@ export class Game {
     const def = typeof weapon === "string" ? WEAPONS[weapon] : WEAPONS[weapon.id];
     const state = typeof weapon === "string" ? null : weapon;
     if (actor.cooldown > 0 || actor.reload > 0) return;
+    // Minigun: the barrels must spin up (0.3s) before the first round leaves.
+    if (fromPlayer && def.id === "minigun" && this.minigunSpinT < MINIGUN_SPINUP) return;
     if (!fromPlayer && !this.shotIsClear(actor)) return;
+    if (fromPlayer) actor.weapon = def.id;
     const dp = fromPlayer ? DIFFICULTY_BASE : this.diffFor(actor);
     if (!fromPlayer && dp.reaction > 0) {
       // Reaction time: a pause before the first shot after the AI has not been shooting for a moment.
@@ -2726,17 +2755,17 @@ export class Game {
       this.uavReady = true;
       this.audio.streak();
       this.alertBanner(`${STREAK_UAV} STREAK — UAV READY (Q)`);
-    } else if (this.streak === STREAK_DROP) {
-      this.dropReady = true;
+    } else if (this.streak === STREAK_MINIGUN) {
+      this.minigunReady = true;
       this.audio.streak();
-      this.alertBanner(`${STREAK_DROP} STREAK — SUPPLY DROP READY (Q)`);
+      this.alertBanner(`${STREAK_MINIGUN} STREAK — MINIGUN READY (Q)`);
     }
   }
 
   private loseStreak(): void {
     this.streak = 0;
     this.uavReady = false;
-    this.dropReady = false;
+    this.minigunReady = false;
     this.uavUntil = 0;
   }
 
@@ -2747,20 +2776,45 @@ export class Game {
       this.uavUntil = this.time + UAV_SECONDS;
       this.audio.uavPing();
       this.alertBanner(`UAV SWEEP — ENEMIES REVEALED ${UAV_SECONDS}s`);
-    } else if (this.dropReady) {
-      this.dropReady = false;
-      const p = this.player;
-      p.maxShield = Math.max(p.maxShield, 60);
-      p.shield = p.maxShield;
-      p.hp = p.maxHp;
-      for (const w of this.weapons) {
-        w.mag = WEAPONS[w.id].mag;
-        w.reserve = WEAPONS[w.id].maxReserve;
+    } else if (this.minigunReady) {
+      if (this.mannedTurret || this.mannedMortar) {
+        this.announce("Leave the turret or mortar to use the Minigun.");
+        return;
       }
-      this.grenadeCount = NADE_CAP;
-      this.audio.pickup("shield");
-      this.alertBanner("SUPPLY DROP — SHIELD + AMMO BOOST");
+      this.minigunReady = false;
+      this.equipMinigun();
     }
+  }
+
+  private hasMinigun(): boolean {
+    return this.minigunSaved !== null;
+  }
+
+  /** Swap the player's weapons for a 300-round minigun belt; the Armory loadout is kept and restored afterwards. */
+  private equipMinigun(): void {
+    if (this.minigunSaved) return;
+    this.minigunSaved = { weapons: this.weapons, slot: this.slot };
+    this.weapons = [{ id: "minigun", mag: WEAPONS.minigun.mag, reserve: 0 }];
+    this.slot = 0;
+    this.player.reload = 0;
+    this.minigunSpinT = 0;
+    this.ads = false;
+    this.crouch = false;
+    this.player.crouch = false;
+    this.refreshCrouchButton();
+    this.audio.pickup("shield");
+    this.alertBanner("MINIGUN — 300 ROUNDS");
+  }
+
+  /** Remove the minigun and bring back the previous loadout weapons with their ammo as it was. */
+  private endMinigun(): void {
+    if (!this.minigunSaved) return;
+    if (this.minigunSpinT > 0.1) this.audio.minigunSpin(false);
+    this.weapons = this.minigunSaved.weapons;
+    this.slot = Math.min(this.minigunSaved.slot, this.weapons.length - 1);
+    this.minigunSaved = null;
+    this.minigunSpinT = 0;
+    this.refreshCrouchButton();
   }
 
   /** Issue (or release, when repeated) a squad order to friendly bots near the player. */
@@ -2941,6 +2995,7 @@ export class Game {
     if (target.kind === "player") {
       this.closeChute();
       this.releaseSquad();
+      this.endMinigun();
       this.loseStreak();
       this.ads = false;
     } else if (fromPlayer || target.lastHitByPlayer) {
@@ -5267,7 +5322,7 @@ export class Game {
       this.openChute();
     }
     if (this.chuteOpen && (jump || this.grounded)) this.closeChute();
-    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92) * (this.hasMinigun() ? 0.6 : 1);
     if (this.chuteOpen) {
       speed = glideSpeed(-iz);
       ix *= 0.6;
@@ -5672,6 +5727,10 @@ export class Game {
 
   private enterMortar(pit: MortarState): void {
     if (this.mannedMortar || !this.player.alive) return;
+    if (this.hasMinigun()) {
+      this.announce("Can't use a mortar with the Minigun.");
+      return;
+    }
     this.closeChute();
     this.mannedMortar = pit;
     this.ladder = null;
@@ -5830,6 +5889,10 @@ export class Game {
 
   private enterTurret(turret: TurretState): void {
     if (turret.disabled > 0 || turret.manned) return;
+    if (this.hasMinigun()) {
+      this.announce("Can't man a turret with the Minigun.");
+      return;
+    }
     this.exitTurret();
     this.closeChute();
     this.mannedTurret = turret;
@@ -6518,6 +6581,7 @@ export class Game {
   private resupplyPlayer(): void {
     for (const weapon of this.weapons) {
       const def = WEAPONS[weapon.id];
+      if (weapon.id === "minigun") continue; // one belt only, no resupply
       weapon.reserve = def.maxReserve;
       weapon.mag = def.mag;
     }
@@ -6584,6 +6648,8 @@ export class Game {
     for (const pickup of this.pickups) {
       if (!pickup.ready) continue;
       if (pickup.def.kind === "medkit") continue;
+      // Gun pickups can't swap out the minigun.
+      if (this.hasMinigun() && !["shield", "grenade"].includes(pickup.def.kind)) continue;
       const dist = Math.hypot(pickup.def.x - this.player.x, pickup.def.z - this.player.z);
       const py = pickup.def.y ?? this.city.groundHeight(pickup.def.x, pickup.def.z);
       if (dist < 2.4 && Math.abs(this.player.y - py) <= 1.6 && this.facingPoint(pickup.def.x, pickup.def.z)) {
@@ -6724,6 +6790,7 @@ export class Game {
   private reload(): void {
     const weapon = this.currentWeapon();
     const def = WEAPONS[weapon.id];
+    if (weapon.id === "minigun") return;
     if (this.player.reload > 0 || weapon.mag >= def.mag || weapon.reserve <= 0) return;
     this.player.reload = def.reload;
   }
@@ -7464,7 +7531,7 @@ export class Game {
       const held = replayGun ?? this.currentWeapon().id;
       if (this.viewmodel.userData.weapon !== held) setViewmodelWeapon(this.viewmodel, held);
       const reloadLen = Math.max(0.2, WEAPONS[held].reload);
-      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1);
+      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1, this.minigunAngle);
     }
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
@@ -7489,7 +7556,9 @@ export class Game {
       ? `BLUE ${this.commanders().filter((c) => c.faction === "blue" && c.alive).length} · RED ${this.commanders().filter((c) => c.faction === "red" && c.alive).length}`
       : this.player.reload > 0
         ? "RELOADING"
-        : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
+        : weapon.id === "minigun"
+          ? `${weapon.mag} · G ${this.grenadeCount}`
+          : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
     const gunLive = this.player.alive && !this.spectator() && !this.mannedTurret && !this.mannedMortar && !this.killCam;
     const reloading = gunLive && this.player.reload > 0;
     const empty = gunLive && !reloading && weapon.mag <= 0;
@@ -7630,7 +7699,7 @@ export class Game {
     $("squad-strip").classList.toggle("hidden", !live || !this.touchMode);
     // Streak button
     const streakBtn = $("btn-streak");
-    const reward = this.uavReady ? "UAV" : this.dropReady ? "DROP" : "";
+    const reward = this.uavReady ? "UAV" : this.minigunReady ? "MINIGUN" : "";
     const uavLeft = Math.max(0, this.uavUntil - this.time);
     streakBtn.classList.toggle("hidden", !live || (!reward && uavLeft <= 0));
     streakBtn.textContent = reward ? `${reward} [Q]` : `UAV ${Math.ceil(uavLeft)}s`;

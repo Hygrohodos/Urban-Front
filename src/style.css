@@ -355,6 +355,7 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   background: rgba(8, 12, 16, 0.62); font-size: 12px; font-weight: 800; letter-spacing: 0.04em;
 }
 .touch-btn.on { outline: 2px solid var(--amber); }
+.touch-btn.disabled { opacity: 0.25 !important; filter: grayscale(1); pointer-events: none; }
 
 .duel-banner {
   position: absolute; left: 50%; top: 78px; transform: translateX(-50%);

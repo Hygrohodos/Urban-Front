@@ -83,6 +83,12 @@ export class GameAudio {
         this.tone(55, 0.1, "sine", 0.09 * v, -10);
         this.tone(120, 0.05, "square", 0.03 * v, -40, 0.045); // double-barrel stagger
         break;
+      case "minigun":
+        this.noise(0.03, 0.1 * v, 1400, 5000);
+        this.noise(0.05, 0.12 * v, 350, 2000);
+        this.tone(95, 0.05, "sawtooth", 0.05 * v, -20);
+        this.tone(52, 0.06, "sine", 0.07 * v, -8);
+        break;
       case "lmg":
         this.noise(0.03, 0.1 * v, 1400, 4500);
         this.noise(0.06, 0.13 * v, 400, 2200);
@@ -116,6 +122,17 @@ export class GameAudio {
         this.noise(0.09, 0.16 * v, 380, 2200);
         this.tone(140, 0.08, "square", 0.045 * v, -45);
         this.tone(62, 0.09, "sine", 0.08 * v, -12);
+    }
+  }
+
+  /** Minigun barrel spin-up (rising) or spin-down (falling) whine. */
+  minigunSpin(up: boolean): void {
+    if (up) {
+      this.tone(90, 0.3, "sawtooth", 0.05, 260);
+      this.noise(0.3, 0.04, 500, 2600);
+    } else {
+      this.tone(340, 0.6, "sawtooth", 0.05, -280);
+      this.noise(0.5, 0.035, 300, 1800);
     }
   }
 
