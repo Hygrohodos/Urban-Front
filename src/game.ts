@@ -1991,6 +1991,7 @@ export class Game {
     const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
     baseEl.style.transition = "none";
     baseEl.style.transform = "translate(0, 0)";
+    baseEl.classList.add("live");
     const rest = baseEl.getBoundingClientRect();
     const r = rest.width / 2;
     const pad = 6;
@@ -2024,8 +2025,9 @@ export class Game {
     if (kind === "stick") this.stick = reset;
     else this.aim = reset;
     const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
-    baseEl.style.transition = "transform 0.15s ease-out";
+    baseEl.style.transition = "transform 0.15s ease-out, opacity 0.12s";
     baseEl.style.transform = "translate(0, 0)";
+    baseEl.classList.remove("live");
     const knob = $(kind === "stick" ? "stick-knob" : "aim-knob");
     knob.style.transition = "transform 0.12s ease-out";
     knob.style.transform = "translate(0, 0)";
