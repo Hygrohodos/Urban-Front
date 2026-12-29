@@ -4,6 +4,7 @@ import { loadSave, writeSave } from "./save";
 import { isMapId, MAPS } from "./maps";
 import type { MapId } from "./map";
 import type { Difficulty, SaveData, UpgradeId, WeaponId } from "./types";
+import { QUALITIES, loadHeadBob, loadQuality, saveHeadBob, saveQuality } from "./settings";
 import "./style.css";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
@@ -158,6 +159,8 @@ function refreshSettings(): void {
   refreshSens();
   document.getElementById("btn-set-auto")!.textContent = autoFireOn() ? "ON" : "OFF";
   document.getElementById("btn-set-mute")!.textContent = save.muted ? "OFF" : "ON";
+  document.getElementById("btn-set-bob")!.textContent = loadHeadBob() ? "ON" : "OFF";
+  document.getElementById("btn-set-quality")!.textContent = loadQuality().toUpperCase();
 }
 
 function refreshPause(): void {
@@ -489,6 +492,15 @@ document.getElementById("btn-set-auto")!.addEventListener("click", () => {
 });
 document.getElementById("btn-set-mute")!.addEventListener("click", () => {
   setMuted(!save.muted);
+  refreshSettings();
+});
+document.getElementById("btn-set-bob")!.addEventListener("click", () => {
+  saveHeadBob(!loadHeadBob());
+  refreshSettings();
+});
+document.getElementById("btn-set-quality")!.addEventListener("click", () => {
+  const i = QUALITIES.indexOf(loadQuality());
+  saveQuality(QUALITIES[(i + 1) % QUALITIES.length]);
   refreshSettings();
 });
 document.getElementById("btn-help")!.addEventListener("click", () => {

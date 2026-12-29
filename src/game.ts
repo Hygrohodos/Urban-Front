@@ -8,6 +8,17 @@ import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./m
 import { buildMap } from "./maps";
 import { AiTraversal, CHUTE_FALL, glideSpeed, makeCanopy, ZIP_SPEED } from "./systems/traversal";
 import { LampRig, timeOfDay } from "./world/lights";
+import { Fx } from "./fx";
+import { loadHeadBob, loadQuality, qualityParams, type QualityParams } from "./settings";
+import { setPbr } from "./textures";
+
+const SHADOW_EXTENT = 34;
+/** Slide length in seconds; starts at sprint speed and eases to crouch-walk speed. */
+const SLIDE_TIME = 0.55;
+/** Ground acceleration / deceleration rates (1/s) for the smoothed move input. Top speeds are unchanged. */
+const ACCEL_GROUND = 13;
+const DECEL_GROUND = 17;
+const ACCEL_AIR = 3.2;
 import { isLethalFall } from "./systems/fall";
 import {
   ARTILLERY_BLAST_RADIUS,
@@ -563,6 +574,29 @@ export class Game {
   private slot = 0;
   private nextId = 1;
   private time = 0;
+  // Graphics / feel (batch: movement + graphics quality).
+  private qp: QualityParams;
+  private fx: Fx;
+  private sun: THREE.DirectionalLight | null = null;
+  private headBob: boolean;
+  private bobPhase = 0;
+  private bobAmt = 0;
+  private landDip = 0;
+  private swayX = 0;
+  private swayY = 0;
+  private lastYaw = 0;
+  private lastPitch = 0;
+  private fovCur = 70;
+  private renderLast = 0;
+  /** Smoothed move input (acceleration / deceleration), in stick space. */
+  private mvx = 0;
+  private mvz = 0;
+  /** Slide: remaining time and world-space direction. */
+  private slideT = 0;
+  private lastMoveX = 0;
+  private lastMoveZ = 0;
+  private slideX = 0;
+  private slideZ = 0;
   private announceTimer = 0;
   private hitTimer = 0;
   private hurtTimer = 0;
@@ -652,7 +686,12 @@ export class Game {
   private night = false;
   private difficulty: Difficulty = "normal";
   /** Red bases lost or neutralized recently: bots gather and retake them together until `until`. */
-  private rally = new Map<string, { since: number; until: number }>();
+  private rally = new Map<string, { since: number; until: number; loser: "blue" | "red" }>();
+  /** Team-level plan: role per bot (defend a base or attack in a squad), refreshed every couple of seconds. */
+  private roles = new Map<number, { role: "defend" | "attack"; base: string; squad: number }>();
+  /** How many friendly bots are currently engaging each enemy actor (focus fire). */
+  private focusCount = new Map<number, number>();
+  private nextPlan = 0;
   /** Per-bot side-lane waypoint chosen for a flanking push. */
   private flankGoal = new Map<number, { x: number; z: number; until: number }>();
   /** Per-actor shot gate for AI reaction time, and consecutive stuck counts. */
@@ -695,9 +734,21 @@ export class Game {
     this.botsEnabled = this.aiDuel || this.ai3v3 || this.aiMatch ? options.bots === true : options.bots !== false;
     this.simSpeed = Math.max(1, Math.min(8, options.simSpeed ?? (this.spectator() ? 4 : 1)));
     this.audio.setMuted(save.muted);
+    this.qp = qualityParams(loadQuality());
+    this.headBob = loadHeadBob();
+    setPbr(this.qp.pbr);
+    this.fx = new Fx(this.qp.fx);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.qp.pixelRatio));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    if (this.qp.toneMapping) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.3;
+    }
+    if (this.qp.shadows) {
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = this.qp.shadows >= 2048 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    }
     this.mapId = options.map ?? "residential";
     this.night = options.night === true;
     this.difficulty = options.difficulty ?? "normal";
@@ -713,7 +764,26 @@ export class Game {
     this.scene.add(new THREE.HemisphereLight(tod.hemiSky, tod.hemiGround, tod.hemiIntensity));
     const sun = new THREE.DirectionalLight(tod.sun, tod.sunIntensity);
     sun.position.set(30, 50, -20);
-    this.scene.add(sun);
+    this.scene.add(sun, sun.target);
+    this.sun = sun;
+    if (this.qp.shadows) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this.qp.shadows, this.qp.shadows);
+      const cam = sun.shadow.camera;
+      cam.left = cam.bottom = -SHADOW_EXTENT;
+      cam.right = cam.top = SHADOW_EXTENT;
+      cam.near = 5;
+      cam.far = 140;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.05;
+      this.city.group.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
+      });
+    }
+    this.scene.add(this.fx.group);
     if (this.night) {
       this.lampRig = new LampRig(this.scene, this.city.lamps);
       this.flashLight = new THREE.PointLight(0xffd9a0, 0, 26, 1.5);
@@ -1293,6 +1363,10 @@ export class Game {
     this.actionHeld = false;
     this.rockets = [];
     this.tracers = [];
+    this.fx.clear();
+    this.mvx = this.mvz = 0;
+    this.slideT = 0;
+    this.landDip = 0;
     this.turrets = [];
     this.mannedTurret = null;
     this.cars = [];
@@ -1351,6 +1425,10 @@ export class Game {
     this.replayShownBlasts.clear();
     this.nav.clear();
     this.rally.clear();
+    this.roles.clear();
+    this.focusCount.clear();
+    this.aiding.clear();
+    this.nextPlan = 0;
     this.flankGoal.clear();
     this.stuckSample.clear();
     this.progress.clear();
@@ -1604,6 +1682,7 @@ export class Game {
 
   private spawnActor(kind: Actor["kind"], faction: "blue" | "red", x: number, z: number, hp: number, shield: number): Actor {
     const model = makeSoldier(faction, kind === "commander" || kind === "player");
+    if (this.qp.shadows) model.root.traverse((o) => ((o as THREE.Mesh).isMesh ? (o.castShadow = true) : 0));
     if (kind === "player") {
       model.root.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshLambertMaterial) {
@@ -2060,6 +2139,17 @@ export class Game {
 
   toggleCrouch(): boolean {
     if (!this.player?.alive || this.spectator() || this.mannedTurret || this.hasMinigun()) return this.crouch;
+    // Crouching while sprinting on the ground starts a short slide into the crouch.
+    if (!this.crouch && this.sprinting && this.grounded && !this.chuteOpen && !this.ladder && !this.mantle) {
+      const mx = this.lastMoveX;
+      const mz = this.lastMoveZ;
+      const l = Math.hypot(mx, mz);
+      if (l > 0.001) {
+        this.slideT = SLIDE_TIME;
+        this.slideX = mx / l;
+        this.slideZ = mz / l;
+      }
+    }
     this.crouch = !this.crouch;
     this.refreshCrouchButton();
     return this.crouch;
@@ -2293,6 +2383,7 @@ export class Game {
       this.updateCommander(dt);
     }
     if (this.spectator()) this.sampleDuel();
+    if (this.time >= this.nextPlan) this.planTeams();
     for (const bot of this.bots) this.updateBot(bot, dt);
     this.settleActors(dt);
     this.updateBases(dt);
@@ -2615,6 +2706,7 @@ export class Game {
       else if (!this.mannedTurret) visualOrigin = this.thirdPersonMuzzle();
     }
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
+    if (best < range - 0.01) this.fx.impact(end, dir, hitActor ? "flesh" : hitCar || hitTank || hitTurret ? "metal" : "wall");
     if (hitActor) {
       const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
       const falloff = defFalloff(best, range) * (headshot ? HEADSHOT_MULT : 1);
@@ -3099,7 +3191,29 @@ export class Game {
     const gap = this.sprinting ? 0.27 : this.crouch ? 0.6 : 0.42;
     if (this.stepClock >= gap) {
       this.stepClock = 0;
-      this.audio.footstep(this.sprinting, this.crouch);
+      this.audio.footstep(this.sprinting, this.crouch, this.surfaceAt());
+    }
+  }
+
+  /** Footstep surface from map and position: steel decks, dirt/grass off the roads, concrete otherwise. */
+  private surfaceAt(): "concrete" | "metal" | "dirt" {
+    const { x, y, z } = this.player;
+    switch (this.mapId) {
+      case "docks":
+        return y > 3 ? "metal" : "concrete";
+      case "railyard":
+        // Train-car roofs and signal towers are steel; the open yard is gravel.
+        if (y > 1.5) return "metal";
+        return Math.abs(z) < 44 && Math.abs(x) < 52 ? "dirt" : "concrete";
+      case "bridges":
+        return y > 1.5 || Math.abs(z) < 12 ? "concrete" : "dirt";
+      case "mainstreet":
+        return y > 3 ? "metal" : "concrete";
+      default: {
+        // Residential: grass on the block interiors, away from the 16-wide streets on the 32 grid.
+        const off = (v: number) => Math.abs(((v + 16) % 32 + 32) % 32 - 16);
+        return y < 1 && off(x) > 10.5 && off(z) > 10.5 ? "dirt" : "concrete";
+      }
     }
   }
 
@@ -3743,8 +3857,10 @@ export class Game {
     let bestD = reach;
     for (const other of this.living()) {
       if (other.faction === actor.faction) continue;
-      const d = Math.hypot(other.x - actor.x, other.z - actor.z);
-      if (d >= bestD || d > WEAPONS[actor.weapon].range + 4) continue;
+      const raw = Math.hypot(other.x - actor.x, other.z - actor.z);
+      // Focus fire: targets already engaged by teammates look closer, so squads converge on one enemy.
+      const d = raw - (this.teamwork(actor) > 0 ? Math.min(6, (this.focusCount.get(other.id) ?? 0) * 2.5) : 0);
+      if (d >= bestD || raw > WEAPONS[actor.weapon].range + 4) continue;
       if (!this.hasLos(actor, other)) continue;
       bestD = d;
       best = other;
@@ -4243,7 +4359,11 @@ export class Game {
       this.flipStrafe(bot);
       let gx = bot.x;
       let gz = bot.z;
-      if (squad) {
+      const aid = !squad && this.teamwork(bot) > 0 ? this.aidBase(bot) : null;
+      if (aid) {
+        gx = aid.def.x;
+        gz = aid.def.z;
+      } else if (squad) {
         const g = this.squadGoal(bot, squad, enemy, enemyDist);
         gx = g.x;
         gz = g.z;
@@ -4309,8 +4429,52 @@ export class Game {
       bot.aimY = null;
       bot.aimZ = null;
     }
+    if (!fightEnemy && !turret && !bot.reload && this.teamwork(bot) > 0 && Math.sin(this.time * 2.3 + bot.id) > -0.2) {
+      // Overwatch half of an attack squad lays down suppressing fire on the objective.
+      const sup = this.suppressTarget(bot);
+      if (sup && !this.pathBlocked(bot.x, bot.z, sup.x, sup.z, bot.y + 0.95)) {
+        bot.yaw = Math.atan2(sup.x - bot.x, sup.z - bot.z);
+        bot.aimX = sup.x;
+        bot.aimY = bot.y + 1.0;
+        bot.aimZ = sup.z;
+        this.tryFire(bot, bot.weapon, false);
+        bot.aimX = null;
+        bot.aimY = null;
+        bot.aimZ = null;
+      }
+    }
+    this.aidHeal(bot, dt);
     this.tryAiGrenade(bot);
     this.botNadePickup(bot);
+  }
+
+  private aiding = new Set<number>();
+
+  /** Hurt bots (not in a fight) fall back to the nearest friendly base to use its Medic station. */
+  private aidBase(bot: Actor): BaseState | null {
+    const low = bot.hp < bot.maxHp * 0.35;
+    if (low) this.aiding.add(bot.id);
+    else if (bot.hp >= bot.maxHp * 0.8) this.aiding.delete(bot.id);
+    if (!this.aiding.has(bot.id)) return null;
+    if (this.time - bot.lastHurtAt < 1.2 && bot.combat) return null;
+    let best: BaseState | null = null;
+    let bestD = Infinity;
+    for (const base of this.friendlyBases(bot.faction)) {
+      const d = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+      if (d < bestD) {
+        bestD = d;
+        best = base;
+      }
+    }
+    return best;
+  }
+
+  /** Bots standing in a friendly base while recovering heal at the same rate as the player's Medic station. */
+  private aidHeal(bot: Actor, dt: number): void {
+    if (!this.aiding.has(bot.id) || this.teamwork(bot) <= 0) return;
+    if (this.time - bot.lastHurtAt < 1.5) return;
+    const base = this.bases.find((b) => b.owner === bot.faction && this.insideBaseZone(bot.x, bot.z, b, 0));
+    if (base) bot.hp = Math.min(bot.maxHp, bot.hp + HEAL_RATE * dt);
   }
 
   private nearestNadeCrate(actor: Actor, reach: number): PickupState | null {
@@ -4344,8 +4508,103 @@ export class Game {
 
   /** Teamwork strength for a Red AI actor (0 on Easy, in spectator modes and for Blue). */
   private teamwork(actor: Actor): number {
-    if (actor.faction !== "red" || this.spectator()) return 0;
-    return this.diffFor(actor).teamwork;
+    if (this.spectator()) return 0;
+    if (actor.faction === "red") return this.diffFor(actor).teamwork;
+    // Blue bots (not the player's own commander) coordinate at the same strength as Red; Easy stays off.
+    return actor.kind === "bot" ? DIFFICULTY[this.difficulty].teamwork : 0;
+  }
+
+  /** Reassigns attack / defend roles for each side and counts focus fire. Runs every ~2.5s. */
+  private planTeams(): void {
+    this.nextPlan = this.time + 2.5;
+    this.roles.clear();
+    this.focusCount.clear();
+    for (const f of ["blue", "red"] as const) {
+      const pool = this.bots.filter((b) => b.alive && b.faction === f && !b.turretId && !(f === "blue" && this.squadIds.has(b.id)));
+      if (!pool.length || this.teamwork(pool[0]) <= 0) continue;
+      for (const b of pool) {
+        if (b.combat && b.threatId) this.focusCount.set(b.threatId, (this.focusCount.get(b.threatId) ?? 0) + 1);
+      }
+      const free = new Set(pool);
+      const owned = this.bases.filter((b) => b.owner === f);
+      // Defence: threatened bases need a group, front-line bases a pair of guards; capped at ~half the force.
+      const needs = owned
+        .map((b) => {
+          const threatened = b.contested || this.baseHasEnemy(b, f);
+          const need = threatened ? 3 : this.frontLine(b) ? (b.def.home ? 1 : 2) : 0;
+          return { b, need, threatened };
+        })
+        .filter((n) => n.need > 0)
+        .sort((a, b) => Number(b.threatened) - Number(a.threatened));
+      let budget = Math.floor(pool.length / 2) + (needs.some((n) => n.threatened) ? 1 : 0);
+      for (const n of needs) {
+        const near = [...free].sort((a, b) => Math.hypot(a.x - n.b.def.x, a.z - n.b.def.z) - Math.hypot(b.x - n.b.def.x, b.z - n.b.def.z));
+        for (const bot of near.slice(0, Math.min(n.need, budget))) {
+          if (Math.hypot(bot.x - n.b.def.x, bot.z - n.b.def.z) > 90) continue;
+          this.roles.set(bot.id, { role: "defend", base: n.b.def.id, squad: -1 });
+          free.delete(bot);
+          budget -= 1;
+        }
+      }
+      // Offence: squads of three push the nearest enemy-held or neutral base; later squads take other targets.
+      const hq = this.bases.find((b) => b.def.home === (f === "blue" ? "red" : "blue"));
+      let targets = this.bases.filter((b) => b.owner !== f && !b.locked);
+      if (!targets.length && hq) targets = [hq];
+      if (!targets.length) continue;
+      const attackers = [...free].sort((a, b) => a.id - b.id);
+      attackers.forEach((bot, i) => {
+        const squad = Math.floor(i / 3);
+        const members = attackers.slice(squad * 3, squad * 3 + 3);
+        const cx = members.reduce((s, m) => s + m.x, 0) / members.length;
+        const cz = members.reduce((s, m) => s + m.z, 0) / members.length;
+        const ranked = [...targets].sort((a, b) => Math.hypot(a.def.x - cx, a.def.z - cz) - Math.hypot(b.def.x - cx, b.def.z - cz));
+        const pick = ranked[squad % ranked.length];
+        this.roles.set(bot.id, { role: "attack", base: pick.def.id, squad: squad + (f === "red" ? 100 : 0) });
+      });
+    }
+  }
+
+  /** Role-driven goal: guards hold cover posts; attack squads regroup, then advance under overwatch. */
+  private roleGoal(bot: Actor): { x: number; z: number } | null {
+    const role = this.roles.get(bot.id);
+    if (!role) return null;
+    const base = this.bases.find((b) => b.def.id === role.base);
+    if (!base) return null;
+    if (role.role === "defend") return this.holdPost(bot, base);
+    const mates = this.bots.filter((b) => b.alive && b !== bot && this.roles.get(b.id)?.squad === role.squad && this.roles.get(b.id)?.base === role.base);
+    const toBase = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+    if (mates.length) {
+      const cx = mates.reduce((s, m) => s + m.x, 0) / mates.length;
+      const cz = mates.reduce((s, m) => s + m.z, 0) / mates.length;
+      const ahead = Math.hypot(base.def.x - cx, base.def.z - cz) > toBase;
+      // Do not trickle in: if I am ahead of my squad, wait for them to catch up.
+      if (ahead && Math.hypot(cx - bot.x, cz - bot.z) > 18 && toBase > base.def.radius + 10) return { x: cx, z: cz };
+    }
+    // Bounding overwatch: half the squad (alternating every 5s) holds a stand-off point and covers the other half.
+    const phase = Math.floor(this.time / 5) % 2;
+    const overwatch = mates.length > 0 && bot.id % 2 === phase && toBase < 46;
+    if (overwatch) {
+      const dx = bot.x - base.def.x;
+      const dz = bot.z - base.def.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const stand = base.def.radius + 12;
+      if (len <= stand + 4) return { x: bot.x, z: bot.z };
+      return { x: base.def.x + (dx / len) * stand, z: base.def.z + (dz / len) * stand };
+    }
+    return this.flankWaypoint(bot, base, this.teamwork(bot)) ?? { x: base.def.x, z: base.def.z };
+  }
+
+  /** True while this bot is on overwatch and should lay down suppressing fire on its objective. */
+  private suppressTarget(bot: Actor): { x: number; z: number } | null {
+    const role = this.roles.get(bot.id);
+    if (!role || role.role !== "attack") return null;
+    const base = this.bases.find((b) => b.def.id === role.base);
+    if (!base || base.owner === bot.faction) return null;
+    const phase = Math.floor(this.time / 5) % 2;
+    if (bot.id % 2 !== phase) return null;
+    const d = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+    if (d > WEAPONS[bot.weapon].range * 0.9 || d < base.def.radius + 4) return null;
+    return { x: base.def.x, z: base.def.z };
   }
 
   /** Nearest Red base that is under attack or was just lost, within reach of `actor`. */
@@ -4354,8 +4613,9 @@ export class Game {
     let bestD = reach;
     for (const base of this.bases) {
       const lost = this.rally.get(base.def.id);
-      const threatened = base.owner === "red" && (base.contested || this.baseHasEnemy(base, "red"));
-      const retake = Boolean(lost && lost.until > this.time && base.owner !== "red" && !base.locked);
+      const me = actor.faction;
+      const threatened = base.owner === me && (base.contested || this.baseHasEnemy(base, me));
+      const retake = Boolean(lost && lost.loser === me && lost.until > this.time && base.owner !== me && !base.locked);
       if (!threatened && !retake) continue;
       const d = Math.hypot(base.def.x - actor.x, base.def.z - actor.z);
       if (d < bestD) {
@@ -4374,7 +4634,7 @@ export class Game {
     const standoff = base.def.radius + 9;
     const stage = { x: base.def.x + (dx / len) * standoff, z: base.def.z + (dz / len) * standoff };
     if (len <= standoff + 3) return { x: base.def.x, z: base.def.z };
-    const mates = this.bots.filter((b) => b.alive && b.faction === "red" && !b.holding && Math.hypot(b.x - base.def.x, b.z - base.def.z) < 70);
+    const mates = this.bots.filter((b) => b.alive && b.faction === bot.faction && !b.holding && Math.hypot(b.x - base.def.x, b.z - base.def.z) < 70);
     const gathered = mates.filter((b) => Math.hypot(b.x - stage.x, b.z - stage.z) < 14).length;
     const need = Math.min(3, Math.max(1, Math.ceil(mates.length * 0.5)));
     const waited = this.time - (this.rally.get(base.def.id)?.since ?? this.time) > 10;
@@ -4447,6 +4707,8 @@ export class Game {
     if (rally) return this.rallyGoal(bot, rally);
     const escort = power >= 1 ? this.escortGoal(bot) : null;
     if (escort) return escort;
+    const planned = this.roleGoal(bot);
+    if (planned) return planned;
     if (objective) return this.flankWaypoint(bot, objective, power);
     return null;
   }
@@ -5529,9 +5791,37 @@ export class Game {
     }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
-    // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
-    const mx = (-ix * cos - iz * sin) * speed * dt;
-    const mz = (ix * sin - iz * cos) * speed * dt;
+    let mx: number;
+    let mz: number;
+    if (this.chuteOpen) {
+      mx = (-ix * cos - iz * sin) * speed * dt;
+      mz = (ix * sin - iz * cos) * speed * dt;
+      this.mvx = this.mvz = 0;
+    } else {
+      // Smooth acceleration / deceleration: ease the input vector instead of snapping velocity.
+      const want = Math.hypot(ix, iz);
+      const have = Math.hypot(this.mvx, this.mvz);
+      const rate = !this.grounded ? ACCEL_AIR : want > have ? ACCEL_GROUND : DECEL_GROUND;
+      const k = Math.min(1, rate * dt);
+      this.mvx += (ix - this.mvx) * k;
+      this.mvz += (iz - this.mvz) * k;
+      if (Math.hypot(this.mvx, this.mvz) < 0.01 && want < 0.01) this.mvx = this.mvz = 0;
+      // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
+      mx = (-this.mvx * cos - this.mvz * sin) * speed * dt;
+      mz = (this.mvx * sin - this.mvz * cos) * speed * dt;
+    }
+    if (this.slideT > 0 && this.grounded) {
+      // Slide: committed direction, fast at first and easing down to the crouch-walk speed.
+      this.slideT = Math.max(0, this.slideT - dt);
+      const f = this.slideT / SLIDE_TIME;
+      const base = this.player.speed * (0.55 + (1.55 - 0.55) * f * f);
+      mx = this.slideX * base * dt;
+      mz = this.slideZ * base * dt;
+    } else if (this.slideT > 0) {
+      this.slideT = 0;
+    }
+    this.lastMoveX = mx;
+    this.lastMoveZ = mz;
     this.moveActor(this.player, mx, mz);
 
     const steps = 4;
@@ -5557,6 +5847,8 @@ export class Game {
       } else if (this.vy <= 0 && this.player.y <= support + 0.04) {
         // Free fall of two stories or more kills, unless a parachute is open (zipline and ladder rides reset peakY).
         const lethal = isLethalFall(this.peakY, support, this.chuteOpen);
+        const dropped = this.peakY - support;
+        if (dropped > 0.7 && !lethal) this.landDip = Math.min(0.26, 0.05 + dropped * 0.035);
         this.player.y = support;
         this.vy = 0;
         this.grounded = true;
@@ -5746,8 +6038,8 @@ export class Game {
           ? 1 + this.save.upgrades.capture * 0.08
           : 0.92;
       const step = stepCapture(base, faction, dt, rate);
-      if (step && (step.neutralized || step.captured) && step.previous === "red") {
-        this.rally.set(base.def.id, { since: this.time, until: this.time + 50 });
+      if (step && (step.neutralized || step.captured) && (step.previous === "red" || step.previous === "blue")) {
+        this.rally.set(base.def.id, { since: this.time, until: this.time + 50, loser: step.previous });
       }
       if (step?.neutralized) {
         // Stage 1 done: enemy flag drops, base is unowned, enemy spawning stops (tickSpawn skips neutral).
@@ -6504,6 +6796,7 @@ export class Game {
     const earshot = Math.max(0, 1 - Math.hypot(this.player.x - x, this.player.z - z) / 110);
     this.audio.explosion(0.25 + 0.75 * earshot, radius / 4.5);
     this.shakeFrom(x, y, z, radius);
+    this.fx.explosion(x, y, z, radius, Math.max(0, this.city.groundHeight(x, z)));
     const fire = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(1.05, radius * 0.38), 10, 8),
       new THREE.MeshBasicMaterial({ color: 0xffb15a, transparent: true, opacity: 0.88 }),
@@ -6640,6 +6933,7 @@ export class Game {
   }
 
   private updateBlasts(dt: number): void {
+    this.fx.update(dt);
     for (const blast of this.blasts) {
       blast.life -= dt;
       const t = 1 - Math.max(0, blast.life) / blast.maxLife;
@@ -7692,13 +7986,27 @@ export class Game {
     if (replaying) this.applyReplayVisuals();
     const eye = this.player.y + (this.crouch ? 1.15 : 1.62);
     const look = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
-    const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const nowMs = performance.now();
+    const rdt = Math.min(0.1, Math.max(0.001, (nowMs - (this.renderLast || nowMs - 16)) / 1000));
+    this.renderLast = nowMs;
+    // Sprint FOV kick eases in and out instead of snapping (ADS keeps its own smoothing via adsT).
+    const sprintKick = this.overhead || replaying ? 0 : this.sprinting ? 7 : 0;
+    this.fovCur += (70 + sprintKick - this.fovCur) * Math.min(1, 8 * rdt);
+    const baseFov = this.overhead ? 50 : replaying ? 70 : this.fovCur;
     const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
     const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
     const fpView = this.firstPerson || Boolean(this.mannedTurret) || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
+    }
+    if (this.sun && this.qp.shadows && this.player) {
+      // Shadow camera follows the player, snapped to shadow texels so edges do not shimmer.
+      const texel = (SHADOW_EXTENT * 2) / this.qp.shadows;
+      const tx = Math.round(this.player.x / texel) * texel;
+      const tz = Math.round(this.player.z / texel) * texel;
+      this.sun.target.position.set(tx, 0, tz);
+      this.sun.position.set(tx + 30, 50, tz - 20);
     }
     if (replaying) {
       this.camera.up.set(0, 1, 0);
@@ -7722,7 +8030,19 @@ export class Game {
         const t = this.mannedTurret;
         this.camera.position.set(t.x - Math.sin(this.yaw) * 0.42, t.y + TURRET_BARREL_Y + 0.52, t.z - Math.cos(this.yaw) * 0.42);
       } else {
-        this.camera.position.set(this.player.x, eye, this.player.z);
+        this.camera.position.set(this.player.x, eye - this.landDip, this.player.z);
+        if (this.headBob && !replaying) {
+          const spd = this.grounded && !this.ladder && !this.mantle ? Math.hypot(this.mvx, this.mvz) * (this.sprinting ? 1.5 : 1) : 0;
+          this.bobAmt += (Math.min(1.4, spd) - this.bobAmt) * Math.min(1, 9 * rdt);
+          this.bobPhase += rdt * (6 + 5 * this.bobAmt);
+          const amp = 0.022 * this.bobAmt * (1 - this.adsT * 0.8);
+          const side = Math.cos(this.yaw);
+          const sideZ = -Math.sin(this.yaw);
+          const lateral = Math.cos(this.bobPhase) * amp * 0.6;
+          this.camera.position.x += side * lateral;
+          this.camera.position.z += sideZ * lateral;
+          this.camera.position.y += Math.abs(Math.sin(this.bobPhase)) * amp * 1.4 - amp * 0.7;
+        }
       }
       this.camera.lookAt(this.camera.position.clone().add(look));
     } else {
@@ -7777,7 +8097,24 @@ export class Game {
       if (this.viewmodel.userData.weapon !== held) setViewmodelWeapon(this.viewmodel, held);
       const reloadLen = Math.max(0.2, WEAPONS[held].reload);
       poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1, this.minigunAngle);
+      if (this.headBob && !replayGun) {
+        // Weapon sway: the gun lags behind look changes and rides the walk cycle.
+        let dyaw = this.yaw - this.lastYaw;
+        if (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        const dpitch = this.pitch - this.lastPitch;
+        const kk = Math.min(1, 10 * rdt);
+        this.swayX += (Math.max(-0.05, Math.min(0.05, dyaw * 0.6)) - this.swayX) * kk;
+        this.swayY += (Math.max(-0.04, Math.min(0.04, -dpitch * 0.6)) - this.swayY) * kk;
+        const hip = 1 - this.adsT * 0.85;
+        this.viewmodel.position.x += (this.swayX + Math.cos(this.bobPhase) * 0.006 * this.bobAmt) * hip;
+        this.viewmodel.position.y += (this.swayY - Math.abs(Math.sin(this.bobPhase)) * 0.008 * this.bobAmt) * hip;
+        this.viewmodel.rotation.z += this.swayX * 1.2 * hip;
+      }
     }
+    this.lastYaw = this.yaw;
+    this.lastPitch = this.pitch;
+    this.landDip = Math.max(0, this.landDip - rdt * 0.5 - this.landDip * rdt * 4);
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
     if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;

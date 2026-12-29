@@ -337,7 +337,10 @@ export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose):
 
   a.aim += (p.aim - a.aim) * k(9);
   a.reloadT = p.reloading ? a.reloadT + dt : 0;
-  const bob = Math.sin(a.phase * 2) * 0.03 * amp;
+  // Idle: slow breathing / weight shift that fades out as the soldier starts moving.
+  const idle = 1 - amp;
+  const breathe = Math.sin(a.phase * 0.5) * 0.02 * idle;
+  const bob = Math.sin(a.phase * 2) * 0.03 * amp + breathe;
   // Weapon arms: low-ready to shouldered, with a small step bob. The support arm drops to the mag on reload.
   a.armR.rotation.x = -0.55 - a.aim * 0.8 + bob;
   a.armR.rotation.z = -0.3 * a.aim;
@@ -348,7 +351,7 @@ export function animateSoldier(model: SoldierModel, dt: number, p: SoldierPose):
   const leanTarget = p.sprint && a.speed > 4 ? 0.24 : 0.04 * amp;
   a.lean += (leanTarget - a.lean) * k(8);
   a.torso.rotation.x = a.lean;
-  a.torso.position.y = 0.78 + Math.abs(Math.sin(a.phase)) * 0.025 * amp;
+  a.torso.position.y = 0.78 + Math.abs(Math.sin(a.phase)) * 0.025 * amp + breathe * 0.6;
   a.head.rotation.x = -a.lean * 0.7;
 
   a.crouchK += ((p.crouch ? 1 : 0) - a.crouchK) * k(11);

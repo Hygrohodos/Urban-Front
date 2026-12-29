@@ -174,8 +174,20 @@ export class GameAudio {
     this.tone(1520, duration, "triangle", 0.02 * v, -1020, 0.02);
   }
 
-  footstep(sprint = false, crouch = false): void {
+  footstep(sprint = false, crouch = false, surface: "concrete" | "metal" | "dirt" = "concrete"): void {
     const g = crouch ? 0.025 : sprint ? 0.07 : 0.05;
+    if (surface === "metal") {
+      // Hollow ring over a short click.
+      this.noise(0.04, g * 0.8, 900, 4200);
+      this.tone(sprint ? 330 : 280, 0.09, "triangle", g * 0.55, -60);
+      return;
+    }
+    if (surface === "dirt") {
+      // Soft, low, longer scuff.
+      this.noise(0.09, g * 1.1, 80, 380);
+      this.tone(sprint ? 70 : 60, 0.06, "sine", g * 0.5, -15);
+      return;
+    }
     this.noise(0.05, g, 120, 520);
     this.tone(sprint ? 95 : 80, 0.05, "sine", g * 0.7, -25);
   }

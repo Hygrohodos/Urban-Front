@@ -32,6 +32,17 @@ const SIZE: Record<TexKind, number> = {
 };
 
 const cache = new Map<TexKind, THREE.CanvasTexture | null>();
+const canvases = new Map<TexKind, HTMLCanvasElement>();
+const pbrCache = new Map<TexKind, { normal: THREE.CanvasTexture; rough: THREE.CanvasTexture } | null>();
+
+/** When true, batched boxes and ground planes use MeshStandardMaterial with generated normal/roughness maps. */
+let pbrOn = false;
+export function setPbr(on: boolean): void {
+  pbrOn = on;
+}
+export function pbrEnabled(): boolean {
+  return pbrOn && typeof document !== "undefined";
+}
 
 function rng(seed: number): () => number {
   let s = seed >>> 0 || 1;
@@ -248,6 +259,7 @@ export function getTexture(kind: TexKind): THREE.CanvasTexture | null {
     return null;
   }
   paintTexture(kind, ctx, size);
+  canvases.set(kind, canvas);
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -255,6 +267,92 @@ export function getTexture(kind: TexKind): THREE.CanvasTexture | null {
   tex.anisotropy = 2;
   cache.set(kind, tex);
   return tex;
+}
+
+const ROUGH_BASE: Record<TexKind, number> = {
+  asphalt: 0.95,
+  concrete: 0.9,
+  brick: 0.88,
+  panel: 0.8,
+  corrugated: 0.55,
+  steel: 0.5,
+  sandbag: 1,
+  wood: 0.82,
+};
+
+/** Normal + roughness maps derived from the colour canvas (luminance as height), cached per kind. */
+export function getPbrMaps(kind: TexKind): { normal: THREE.CanvasTexture; rough: THREE.CanvasTexture } | null {
+  if (pbrCache.has(kind)) return pbrCache.get(kind) ?? null;
+  getTexture(kind);
+  const src = canvases.get(kind);
+  const sctx = src?.getContext("2d");
+  if (!src || !sctx) {
+    pbrCache.set(kind, null);
+    return null;
+  }
+  const n = src.width;
+  const data = sctx.getImageData(0, 0, n, n).data;
+  const h = new Float32Array(n * n);
+  for (let i = 0; i < n * n; i++) h[i] = (data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11) / 255;
+  const nc = document.createElement("canvas");
+  nc.width = nc.height = n;
+  const rc = document.createElement("canvas");
+  rc.width = rc.height = n;
+  const nctx = nc.getContext("2d")!;
+  const rctx = rc.getContext("2d")!;
+  const nimg = nctx.createImageData(n, n);
+  const rimg = rctx.createImageData(n, n);
+  const at = (x: number, y: number) => h[((y + n) % n) * n + ((x + n) % n)];
+  const strength = 2.6;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+      const len = Math.hypot(dx, dy, 1);
+      const i = (y * n + x) * 4;
+      nimg.data[i] = ((-dx / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 1] = ((dy / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 3] = 255;
+      // Grimier (darker) texels are rougher; lighter ones a touch smoother.
+      const r = Math.max(0.3, Math.min(1, ROUGH_BASE[kind] + (0.5 - at(x, y)) * 0.3));
+      rimg.data[i] = rimg.data[i + 1] = rimg.data[i + 2] = r * 255;
+      rimg.data[i + 3] = 255;
+    }
+  }
+  nctx.putImageData(nimg, 0, 0);
+  rctx.putImageData(rimg, 0, 0);
+  const make = (c: HTMLCanvasElement) => {
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  };
+  const out = { normal: make(nc), rough: make(rc) };
+  pbrCache.set(kind, out);
+  return out;
+}
+
+/** Surface material for a texture kind: PBR when enabled, flat Lambert otherwise. */
+export function surfaceMaterial(kind: TexKind | null, color: number, emissive = 0, emissiveIntensity = 0): THREE.Material {
+  const map = kind ? getTexture(kind) : null;
+  if (pbrEnabled()) {
+    const maps = kind ? getPbrMaps(kind) : null;
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      map,
+      emissive,
+      emissiveIntensity,
+      roughness: kind ? 1 : 0.85,
+      metalness: kind === "steel" || kind === "corrugated" ? 0.35 : 0,
+    });
+    if (maps) {
+      mat.normalMap = maps.normal;
+      mat.normalScale.set(0.8, 0.8);
+      mat.roughnessMap = maps.rough;
+    }
+    return mat;
+  }
+  return new THREE.MeshLambertMaterial({ color, map, emissive, emissiveIntensity });
 }
 
 /** Scales the UVs of a box so one texture tile covers `TEX_TILE[kind]` world metres on every face. */
@@ -285,9 +383,9 @@ export function texturedPlane(w: number, d: number, color: number, kind: TexKind
   const t = TEX_TILE[kind];
   const uv = geo.attributes.uv;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / t), uv.getY(i) * (d / t));
-  const map = getTexture(kind);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, map: map ?? null }));
+  const mesh = new THREE.Mesh(geo, surfaceMaterial(kind, color));
   mesh.rotation.x = -Math.PI / 2;
+  mesh.receiveShadow = true;
   return mesh;
 }
 

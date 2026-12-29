@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import { classifyBox, getTexture, tileBoxUVs, type TexKind } from "./textures";
+import { classifyBox, surfaceMaterial, tileBoxUVs, type TexKind } from "./textures";
 
 /** Collects static boxes and emits one mesh per material to keep draw calls low. */
 export class MeshBatch {
   private geos = new Map<string, THREE.BufferGeometry[]>();
-  private mats = new Map<string, THREE.MeshLambertMaterial>();
+  private mats = new Map<string, THREE.Material>();
 
   /** Forces a texture for following boxes (e.g. "steel" for containers). Reset to null when done. */
   forceTex: TexKind | null = null;
@@ -31,17 +31,15 @@ export class MeshBatch {
         const [colorText, emissiveText, texText] = key.split(":");
         const color = Number(colorText);
         const emissive = Number(emissiveText);
-        mat = new THREE.MeshLambertMaterial({
-          color,
-          map: texText ? getTexture(texText as TexKind) : null,
-          emissive,
-          // Bright (lamp / window) glows burn hotter than the faint blue window tint.
-          emissiveIntensity: emissive ? (((emissive >> 16) & 255) > 0xa0 ? 1.1 : 0.45) : 0,
-        });
+        // Bright (lamp / window) glows burn hotter than the faint blue window tint.
+        const glow = emissive ? (((emissive >> 16) & 255) > 0xa0 ? 1.1 : 0.45) : 0;
+        mat = surfaceMaterial((texText || null) as TexKind | null, color, emissive, glow);
         this.mats.set(key, mat);
       }
       const mesh = new THREE.Mesh(merged, mat);
       mesh.matrixAutoUpdate = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       group.add(mesh);
     }
     this.geos.clear();
