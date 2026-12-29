@@ -38,6 +38,18 @@ export interface DifficultyRules {
   /** How civilians react: early (zombies and panicked civilians), sight (zombies on sight), attack (only at bite range). */
   reaction: "early" | "sight" | "attack";
   hideIndoors: boolean;
+  /** Metres at which a civilian notices a zombie / panicked neighbour: [near the player, far (cheap LOD)]. */
+  civNotice: [number, number];
+  /** Metres at which a zombie spots a person: [near the player, far]. */
+  zombieSight: [number, number];
+  /** A chasing zombie gives up when its target is further than this (m). */
+  zombieChaseLose: number;
+  /** Chance a zombie that reaches a room lurks there, and for how long (min, max seconds). */
+  zombieLurk: { chance: number; min: number; max: number };
+  /** Seconds a hiding civilian stays put behind its closed door. */
+  hideTime: [number, number];
+  /** Strength of a door a fleeing civilian pulled shut (zombies bash 2 HP/s). Only Easy civilians close doors. */
+  shutDoorHp: number;
   squad: "follow" | "tactical" | "elite";
   blurb: string;
 }
@@ -49,6 +61,12 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     markers: "all",
     reaction: "early",
     hideIndoors: true,
+    civNotice: [28, 12],
+    zombieSight: [8, 5],
+    zombieChaseLose: 14,
+    zombieLurk: { chance: 0.9, min: 60, max: 180 },
+    hideTime: [60, 120],
+    shutDoorHp: 12,
     squad: "follow",
     blurb: "All zombies pinged. 10 dmg/bite. Civilians flee early and hide.",
   },
@@ -58,6 +76,12 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     markers: "near",
     reaction: "sight",
     hideIndoors: false,
+    civNotice: [18, 9],
+    zombieSight: [13, 8],
+    zombieChaseLose: 26,
+    zombieLurk: { chance: 0.75, min: 40, max: 120 },
+    hideTime: [25, 50],
+    shutDoorHp: SHUT_DOOR_HP,
     squad: "tactical",
     blurb: "Nearby zombies pinged. 25 dmg/bite. Civilians flee on sight.",
   },
@@ -67,6 +91,12 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     markers: "none",
     reaction: "attack",
     hideIndoors: false,
+    civNotice: [2.4, 1.5],
+    zombieSight: [32, 18],
+    zombieChaseLose: 90,
+    zombieLurk: { chance: 0.15, min: 10, max: 40 },
+    hideTime: [25, 50],
+    shutDoorHp: SHUT_DOOR_HP,
     squad: "elite",
     blurb: "No pings. One bite turns you. Civilians only react when bitten at.",
   },

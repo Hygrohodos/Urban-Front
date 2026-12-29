@@ -4,8 +4,12 @@ import { generateMap } from "./map/gen";
 import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
 import { ZrtAudio } from "./render/audio";
-import { Sim, EYE, type Controls } from "./sim/sim";
+import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
+import { currentWeapon } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
+import { WEAPONS } from "../../src/data";
+import { gunSpec } from "../../src/guns";
+import type { WeaponId } from "../../src/types";
 
 declare global {
   interface Window {
@@ -38,11 +42,60 @@ const people = new PeopleView(MAX_ACTORS);
 scene.add(people.group);
 const audio = new ZrtAudio();
 
-// First-person rifle (child of the camera).
-const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.26), new THREE.MeshLambertMaterial({ color: 0x2a2f33 }));
-rifle.position.set(0.15, -0.15, -0.6);
-camera.add(rifle);
+// First-person viewmodel: Urban Front's procedural gun designs (src/guns.ts), one group per weapon, child of the camera.
+const gunMats = new Map<number, THREE.MeshLambertMaterial>();
+function gunMat(c: number): THREE.MeshLambertMaterial {
+  let m = gunMats.get(c);
+  if (!m) gunMats.set(c, (m = new THREE.MeshLambertMaterial({ color: c })));
+  return m;
+}
+const gunModels = new Map<WeaponId, THREE.Group>();
+function gunModel(id: WeaponId): THREE.Group {
+  let g = gunModels.get(id);
+  if (g) return g;
+  const spec = gunSpec(id);
+  g = new THREE.Group();
+  const mags: THREE.Mesh[] = [];
+  for (const p of spec.parts) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, p.d), gunMat(p.c));
+    m.position.set(p.x, p.y, p.z);
+    if (p.tag === "mag") {
+      m.userData.baseY = p.y;
+      mags.push(m);
+    }
+    g.add(m);
+  }
+  g.userData.mags = mags;
+  g.rotation.y = Math.PI; // Urban Front guns point down +z; the camera looks down -z.
+  gunModels.set(id, g);
+  return g;
+}
+const viewmodel = new THREE.Group();
+viewmodel.position.set(0.18, -0.2, -0.45);
+camera.add(viewmodel);
+let viewGun: WeaponId | null = null;
+function setViewGun(id: WeaponId): void {
+  if (viewGun === id) return;
+  if (viewGun) viewmodel.remove(gunModel(viewGun));
+  viewGun = id;
+  viewmodel.add(gunModel(id));
+}
 scene.add(camera);
+
+// Ammo crates (one in every sixth building) and live grenades.
+const crateMeshes: THREE.Mesh[] = [];
+for (const c of map.ammoCrates) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.45, 0.5), new THREE.MeshLambertMaterial({ color: 0x5b6b3a }));
+  m.position.set(c.x, c.y + 0.23, c.z);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.08, 0.52), new THREE.MeshBasicMaterial({ color: 0xe6c84a }));
+  stripe.position.y = 0.08;
+  m.add(stripe);
+  scene.add(m);
+  crateMeshes.push(m);
+}
+const nadeMeshes: THREE.Mesh[] = [];
+const nadeGeo = new THREE.SphereGeometry(0.1, 8, 6);
+const nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d4a2e });
 
 function applyQuality(): void {
   const qp = qualityParams(settings.quality);
@@ -75,7 +128,21 @@ let lastReinf = 0;
 let lastKilled = 0;
 
 const ctl: Controls = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
-const input = { stickX: 0, stickZ: 0, keys: new Set<string>(), fireBtn: false, mouseFire: false, jumpQueued: false, barBtn: false };
+const input = {
+  stickX: 0,
+  stickZ: 0,
+  keys: new Set<string>(),
+  fireBtn: false,
+  mouseFire: false,
+  jumpQueued: false,
+  barBtn: false,
+  reloadQueued: false,
+  swapQueued: false,
+  nadeQueued: false,
+  sprintBtn: false,
+  adsOn: false,
+  crouchOn: false,
+};
 
 function show(id: string, on: boolean): void {
   $(id).classList.toggle("hidden", !on);
@@ -300,6 +367,24 @@ function holdButton(id: string, set: (on: boolean) => void): void {
 }
 holdButton("btn-fire", (on) => (input.fireBtn = on));
 holdButton("btn-barricade", (on) => (input.barBtn = on));
+holdButton("btn-sprint", (on) => (input.sprintBtn = on));
+function tapButton(id: string, fn: () => void): void {
+  $(id).addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    fn();
+  });
+}
+tapButton("btn-reload", () => (input.reloadQueued = true));
+tapButton("btn-swap", () => (input.swapQueued = true));
+tapButton("btn-nade", () => (input.nadeQueued = true));
+tapButton("btn-ads", () => {
+  input.adsOn = !input.adsOn;
+  $("btn-ads").classList.toggle("on", input.adsOn);
+});
+tapButton("btn-crouch", () => {
+  input.crouchOn = !input.crouchOn;
+  $("btn-crouch").classList.toggle("on", input.crouchOn);
+});
 $("btn-jump").addEventListener("pointerdown", (e) => {
   e.preventDefault();
   input.jumpQueued = true;
@@ -316,13 +401,25 @@ window.addEventListener("keydown", (e) => {
   input.keys.add(e.code);
   if (e.code === "Space") input.jumpQueued = true;
   if (e.code === "KeyV") thirdPerson = !thirdPerson;
+  if (e.code === "KeyR") input.reloadQueued = true;
+  if (e.code === "KeyQ" || e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") input.swapQueued = true;
+  if (e.code === "KeyG") input.nadeQueued = true;
+  if (e.code === "KeyC") {
+    input.crouchOn = !input.crouchOn;
+    $("btn-crouch").classList.toggle("on", input.crouchOn);
+  }
   if (e.code === "Escape" || e.code === "KeyP") setPaused(!paused);
 });
 window.addEventListener("keyup", (e) => input.keys.delete(e.code));
 window.addEventListener("mousedown", (e) => {
   if (e.button === 0 && document.pointerLockElement === canvas) input.mouseFire = true;
+  if (e.button === 2) rightMouse = true;
 });
-window.addEventListener("mouseup", () => (input.mouseFire = false));
+window.addEventListener("mouseup", (e) => {
+  input.mouseFire = false;
+  if (e.button === 2) rightMouse = false;
+});
+window.addEventListener("contextmenu", (e) => e.preventDefault());
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) setPaused(true);
 });
@@ -347,7 +444,15 @@ function buildControls(): void {
   ctl.barricade = input.barBtn || k.has("KeyE");
   ctl.jump = input.jumpQueued;
   input.jumpQueued = false;
+  ctl.reload = input.reloadQueued;
+  ctl.swap = input.swapQueued;
+  ctl.grenade = input.nadeQueued;
+  input.reloadQueued = input.swapQueued = input.nadeQueued = false;
+  ctl.sprint = input.sprintBtn || k.has("ShiftLeft") || k.has("ShiftRight");
+  ctl.crouch = input.crouchOn;
+  ctl.ads = input.adsOn || rightMouse;
 }
+let rightMouse = false;
 
 // ------------------------------------------------------------------ HUD
 let toastTimer = 0;
@@ -388,6 +493,14 @@ function updateHud(s: Sim): void {
   $("cnt-c").textContent = String(s.civilians);
   $("cnt-s").textContent = `${s.squadAlive}/${s.reinforcementsDue}`;
   ($("hp-fill") as HTMLElement).style.width = `${Math.max(0, s.player.hp)}%`;
+  const w = currentWeapon(s.gear);
+  const def = WEAPONS[w.id];
+  $("ammo-gun").textContent = s.gear.reload > 0 ? "RELOADING" : def.name.toUpperCase().slice(0, 12);
+  $("ammo-mag").textContent = String(w.mag);
+  $("ammo-res").textContent = String(w.reserve);
+  $("ammo-nade").textContent = String(s.gear.grenades);
+  $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
+  $("btn-sprint").classList.toggle("on", input.sprintBtn);
   const cand = s.barricadeCandidate;
   const btn = $("btn-barricade");
   btn.classList.toggle("hidden", cand < 0);
@@ -519,9 +632,23 @@ function placeCamera(s: Sim): void {
   const cp = Math.cos(p.pitch);
   fwdV.set(-Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp);
   const ex = p.x;
-  const ey = p.y + EYE;
+  const ey = p.y + (p.crouch ? EYE_CROUCH : EYE);
   const ez = p.z;
-  rifle.visible = !thirdPerson;
+  viewmodel.visible = !thirdPerson;
+  setViewGun(currentWeapon(s.gear).id);
+  // Aim down sights: pull the gun to the centre and narrow the field of view (Urban Front: 44 rifle, 56 shotgun/sidearm).
+  const id = currentWeapon(s.gear).id;
+  const zoomFov = id === "sniper" ? 24 : id === "shotgun" || id === "sidearm" || id === "rocket" ? 56 : 44;
+  const fov = 72 + (zoomFov - 72) * s.ads;
+  if (Math.abs(camera.fov - fov) > 0.05) {
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+  }
+  const reloadFrac = s.gear.reload > 0 ? 1 - s.gear.reload / WEAPONS[id].reload : 0;
+  const dip = reloadFrac > 0 ? Math.sin(Math.min(1, reloadFrac) * Math.PI) * 0.18 : 0;
+  viewmodel.position.set(0.18 * (1 - s.ads), -0.2 + 0.08 * s.ads - dip, -0.45);
+  const gm = gunModel(id);
+  for (const m of gm.userData.mags as THREE.Mesh[]) m.position.y = (m.userData.baseY as number) - (reloadFrac > 0.1 && reloadFrac < 0.7 ? 0.12 : 0);
   if (!thirdPerson) {
     camera.position.set(ex, ey, ez);
   } else {
@@ -573,7 +700,7 @@ function frame(now: number): void {
     const a = clock * 0.05;
     camera.position.set(Math.cos(a) * 150, 70, Math.sin(a) * 150);
     camera.rotation.set(-0.35, -a - Math.PI / 2, 0);
-    rifle.visible = false;
+    viewmodel.visible = false;
     city.updateDetail(0, 0, 0);
     people.update({ crowd: { count: 0 }, player: { alive: false }, bots: [], helis: [] } as unknown as Sim, 0, 0, 0, true, dt);
     renderer.render(scene, camera);
@@ -586,24 +713,41 @@ function frame(now: number): void {
     const t0 = performance.now();
     sim.update(dt, ctl);
     simMs = simMs * 0.9 + (performance.now() - t0) * 0.1;
-    // Tracer for the player's shots.
-    if (ctl.fire && sim.player.fireCd > 0.12) {
-      const p = sim.player;
-      const cp = Math.cos(p.pitch);
-      const dx = -Math.sin(p.yaw) * cp;
-      const dy = Math.sin(p.pitch);
-      const dz = -Math.cos(p.yaw) * cp;
-      const d = Math.min(45, sim.world.rayDistance(p.x, p.y + EYE, p.z, dx, dy, dz, 45));
-      people.addTracer(
-        new THREE.Vector3(p.x + dx * 0.7 - dz * 0.2, p.y + EYE - 0.18, p.z + dz * 0.7 + dx * 0.2),
-        new THREE.Vector3(p.x + dx * d, p.y + EYE + dy * d, p.z + dz * d),
-      );
-    }
   }
   const p = sim.player;
   placeCamera(sim);
   const events = sim.drainEvents();
-  audio.setListener(p.x, p.y + EYE, p.z, p.yaw);
+  // Tracers for the player's shots (the sim tags them with the weapon id).
+  for (const e of events) {
+    if (e.type !== "shot" || !e.weapon) continue;
+    const cp = Math.cos(p.pitch);
+    const dx = -Math.sin(p.yaw) * cp;
+    const dy = Math.sin(p.pitch);
+    const dz = -Math.cos(p.yaw) * cp;
+    const eye = p.y + (p.crouch ? EYE_CROUCH : EYE);
+    const d = Math.min(WEAPONS[e.weapon as WeaponId].range, sim.world.rayDistance(p.x, eye, p.z, dx, dy, dz, 60));
+    people.addTracer(
+      new THREE.Vector3(p.x + dx * 0.7 - dz * 0.2, eye - 0.18, p.z + dz * 0.7 + dx * 0.2),
+      new THREE.Vector3(p.x + dx * d, eye + dy * d, p.z + dz * d),
+    );
+  }
+  // Live grenades and ammo crates.
+  while (nadeMeshes.length < sim.grenades.length) {
+    const m = new THREE.Mesh(nadeGeo, nadeMat);
+    scene.add(m);
+    nadeMeshes.push(m);
+  }
+  const live = sim;
+  nadeMeshes.forEach((m, i) => {
+    const n = live.grenades[i];
+    m.visible = !!n;
+    if (n) m.position.set(n.x, n.y, n.z);
+  });
+  crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
+  audio.setListener(p.x, p.y + (p.crouch ? EYE_CROUCH : EYE), p.z, p.yaw);
+  for (const e of events) {
+    if (e.type === "ammo" || e.type === "resupply") toast(e.type === "ammo" ? "Ammo crate: weapons and grenade restocked" : "Squad landed: ammo fully resupplied");
+  }
   audio.handle(events, p.x, p.y, p.z);
   const h0 = sim.helis[0];
   audio.heli(!!h0 && h0.stage !== "out", h0?.x ?? 0, h0?.y ?? 0, h0?.z ?? 0);

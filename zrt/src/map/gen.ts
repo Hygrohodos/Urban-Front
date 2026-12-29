@@ -658,6 +658,15 @@ export function generateMap(seed = 20260101): MapData {
     adj: g.adj,
     count: g.nx.length,
   };
+  // Ammo crates: one in every sixth building, tucked in a ground-floor storage room (else backroom / lobby) corner.
+  const ammoCrates: MapData["ammoCrates"] = [];
+  for (const b of g.buildings) {
+    if (b.id % 6 !== 2) continue;
+    const ground = g.rooms.filter((r) => r.building === b.id && r.level === 0);
+    const room = ground.find((r) => r.type === "storage") ?? ground.find((r) => r.type === "backroom") ?? ground.find((r) => r.type === "lobby");
+    if (!room || room.x1 - room.x0 < 2 || room.z1 - room.z0 < 2) continue;
+    ammoCrates.push({ x: room.x0 + 0.8, y: room.y, z: room.z0 + 0.8, building: b.id });
+  }
   return {
     size: 400,
     walls: g.walls,
@@ -671,6 +680,7 @@ export function generateMap(seed = 20260101): MapData {
     nav,
     streetCenters,
     playerSpawn,
+    ammoCrates,
     basementFootprints: g.basementFootprints,
   };
 }

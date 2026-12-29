@@ -47,7 +47,11 @@ try {
   {
     const sim = fresh("easy");
     const c = sim.crowd;
-    // Long open street along z=0: zombie 18 m west of a civilian who sees it (easy: notices at 28 m).
+    // Long open street along z=0: zombie 20 m west of a civilian who sees it (easy civilians notice zombies at 28 m).
+    // Easy zombies only spot people at 8 m, so widen their sight for this block: it measures speeds, not balance.
+    const easyRules = t.config.RULES.easy;
+    const savedSight = easyRules.zombieSight;
+    easyRules.zombieSight = [30, 30];
     const civ = c.spawnCivilianAt(-20, 0, 0);
     const zom = c.spawnZombieAt(-40, 0, 0);
     sim.player.x = -30;
@@ -75,6 +79,7 @@ try {
     check(Math.abs(zMax - 2 * cMax) < 1e-3, `zombie speed ${zMax} = 2 x civilian speed ${cMax}`);
     check(Math.abs(zMax - t.config.ZOMBIE_SPEED) < 1e-3, "chasing zombie moves at ZOMBIE_SPEED");
     check(Math.abs(cMax - t.config.CIV_SPEED) < 1e-3, "fleeing civilian moves at CIV_SPEED");
+    easyRules.zombieSight = savedSight;
     check(dz > 1.5 * dc, `zombie covers clearly more ground than the fleeing civilian in 0.5 s (${dz.toFixed(2)} vs ${dc.toFixed(2)})`);
   }
 

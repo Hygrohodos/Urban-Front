@@ -22,7 +22,26 @@ import { generateMap } from "../map/gen";
 import type { MapData } from "../map/types";
 import { World } from "../map/world";
 import { mulberry32 } from "../rng";
+import { WEAPONS } from "../../../src/data";
 import { Crowd, KIND_CIV, KIND_ZOMBIE, type Human, type SimEvent } from "./crowd";
+import {
+  GRAVITY,
+  NADE_BLAST,
+  NADE_DAMAGE,
+  NADE_FUSE_MIN,
+  NADE_FUSE_SPAN,
+  NADE_LIFT,
+  NADE_PITCH_LIFT,
+  NADE_THROW,
+  crateRefill,
+  currentWeapon,
+  makeGear,
+  resupply,
+  startReload,
+  switchWeapon,
+  tickGear,
+  type Gear,
+} from "./gear";
 import { Nav } from "./nav";
 
 export interface Controls {
@@ -32,6 +51,14 @@ export interface Controls {
   jump: boolean;
   fire: boolean;
   barricade: boolean;
+  /** Edge-triggered (true for one update): reload, cycle weapon, throw a grenade. */
+  reload?: boolean;
+  swap?: boolean;
+  grenade?: boolean;
+  /** Held: aim down sights, sprint, crouch (Urban Front's 1.55x / 0.55x movement multipliers). */
+  ads?: boolean;
+  sprint?: boolean;
+  crouch?: boolean;
 }
 
 export interface PlayerState extends Human {
@@ -43,7 +70,31 @@ export interface PlayerState extends Human {
   fireCd: number;
   speed: number;
   phase: number;
+  crouch: boolean;
+  /** Smoothed stick vector (Urban Front eases velocity instead of snapping it). */
+  mvx: number;
+  mvz: number;
 }
+
+export interface LiveGrenade {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number;
+}
+
+/** Urban Front's ground/air acceleration constants (src/game.ts). */
+const ACCEL_GROUND = 13;
+const DECEL_GROUND = 17;
+const ACCEL_AIR = 3.2;
+const SPRINT_MULT = 1.55;
+const CROUCH_MULT = 0.55;
+const JUMP_SPEED = Math.sqrt(2 * 24 * 2);
+const CRATE_RESPAWN = 60;
+const CRATE_REACH = 1.6;
 
 export interface Bot extends Human {
   slot: number;
@@ -80,14 +131,21 @@ export interface SimOptions {
   seed?: number;
   /** Pass a prebuilt map to skip regeneration (the map is shared, doors are reset). */
   map?: MapData;
+  /** Test hook: zombies cannot see or bite the player, so a passive-player run measures the outbreak alone. */
+  ghostPlayer?: boolean;
 }
+
+/** Stand-in for the player when `ghostPlayer` is set: never a valid target. */
+const GHOST: Human = { x: 0, y: -100, z: 0, alive: false };
 
 export type Phase = "playing" | "won" | "lost";
 
 export const EYE = 1.6;
+export const EYE_CROUCH = 1.15;
 const PLAYER_R = 0.4;
 const PATIENT_ZERO_DELAY = 2.5;
-const RIFLE_DAMAGE = 34;
+/** Squad bots shoot the service rifle, same damage as the player's. */
+const BOT_DAMAGE = WEAPONS.rifle.damage;
 
 export class Sim {
   readonly map: MapData;
@@ -96,7 +154,14 @@ export class Sim {
   readonly crowd: Crowd;
   readonly difficulty: Difficulty;
   readonly population: number;
+  readonly ghostPlayer: boolean;
   player: PlayerState;
+  gear: Gear = makeGear();
+  grenades: LiveGrenade[] = [];
+  /** 0..1 aim-down-sights blend. */
+  ads = 0;
+  /** Sim time each ammo crate was last emptied (-Infinity = full). */
+  crateTaken: number[] = [];
   bots: Bot[] = [];
   helis: Heli[] = [];
   time = 0;
@@ -113,6 +178,7 @@ export class Sim {
 
   constructor(opts: SimOptions) {
     this.difficulty = opts.difficulty;
+    this.ghostPlayer = !!opts.ghostPlayer;
     this.population = Math.max(0, Math.min(MAX_ACTORS - 8, opts.population ?? DEFAULT_POPULATION));
     const seed = opts.seed ?? 1;
     this.rnd = mulberry32(seed * 7919 + 13);
@@ -143,7 +209,11 @@ export class Sim {
       fireCd: 0,
       speed: 0,
       phase: 0,
+      crouch: false,
+      mvx: 0,
+      mvz: 0,
     };
+    this.crateTaken = this.map.ammoCrates.map(() => -Infinity);
     this.crowd.spawnCivilians(this.population);
   }
 
@@ -193,7 +263,7 @@ export class Sim {
     if (!this.patientZeroSpawned && this.time >= PATIENT_ZERO_DELAY) {
       this.patientZeroSpawned = this.crowd.spawnPatientZero(this.player.x, this.player.z) >= 0 || this.population === 0;
     }
-    this.crowd.update(dt, this.time, this.player, this.bots);
+    this.crowd.update(dt, this.time, this.ghostPlayer ? GHOST : this.player, this.bots);
     this.updateBots(dt);
     this.updateReinforcements();
     this.updateHelis(dt);
@@ -219,16 +289,24 @@ export class Sim {
     if (!p.alive) return;
     const sy = Math.sin(p.yaw);
     const cy = Math.cos(p.yaw);
+    p.crouch = !!ctl.crouch;
+    this.ads += ((ctl.ads ? 1 : 0) - this.ads) * Math.min(1, 12 * dt);
+    // Urban Front eases the input vector instead of snapping velocity.
+    const inLen = Math.hypot(ctl.mx, ctl.mz);
+    const tx = inLen > 1 ? ctl.mx / inLen : ctl.mx;
+    const tz = inLen > 1 ? ctl.mz / inLen : ctl.mz;
+    const want = Math.hypot(tx, tz);
+    const have = Math.hypot(p.mvx, p.mvz);
+    const rate = !p.grounded ? ACCEL_AIR : want > have ? ACCEL_GROUND : DECEL_GROUND;
+    const k = Math.min(1, rate * dt);
+    p.mvx += (tx - p.mvx) * k;
+    p.mvz += (tz - p.mvz) * k;
+    if (Math.hypot(p.mvx, p.mvz) < 0.01 && want < 0.01) p.mvx = p.mvz = 0;
+    const sprint = !!ctl.sprint && !p.crouch && ctl.mz > 0.3 && this.ads < 0.3;
+    const pace = PLAYER_SPEED * (sprint ? SPRINT_MULT : 1) * (p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92);
     // yaw 0 faces -z; forward = (-sin, -cos).
-    const len = Math.min(1, Math.hypot(ctl.mx, ctl.mz));
-    let wx = 0;
-    let wz = 0;
-    if (len > 0.01) {
-      const nx = ctl.mx / Math.hypot(ctl.mx, ctl.mz);
-      const nz = ctl.mz / Math.hypot(ctl.mx, ctl.mz);
-      wx = (nx * cy - nz * sy) * PLAYER_SPEED * len;
-      wz = (-nx * sy - nz * cy) * PLAYER_SPEED * len;
-    }
+    const wx = (p.mvx * cy - p.mvz * sy) * pace;
+    const wz = (-p.mvx * sy - p.mvz * cy) * pace;
     this.world.moveCircle(p.x, p.z, p.y, wx * dt, wz * dt, PLAYER_R, this.out);
     p.x = Math.max(-199, Math.min(199, this.out.x));
     p.z = Math.max(-199, Math.min(199, this.out.z));
@@ -239,13 +317,13 @@ export class Sim {
       if (gy >= p.y - 0.5) {
         p.y = gy;
         if (ctl.jump) {
-          p.vy = 6.2;
+          p.vy = JUMP_SPEED;
           p.grounded = false;
         }
       } else p.grounded = false;
     }
     if (!p.grounded) {
-      p.vy -= 20 * dt;
+      p.vy -= GRAVITY * dt;
       p.y += p.vy * dt;
       if (p.y <= gy && p.vy <= 0) {
         p.y = gy;
@@ -291,12 +369,117 @@ export class Sim {
       this.barricadeDoor = nearest >= 0 && !ctl.barricade ? nearest : -1;
       this.barricadeProgress = 0;
     }
-    // Rifle.
-    p.fireCd -= dt;
-    if (ctl.fire && p.fireCd <= 0) {
-      p.fireCd = 0.14;
-      this.firePlayer();
+    this.updateWeapons(dt, ctl);
+    this.updateCrates();
+  }
+
+  /** Urban Front's weapon rules: magazines, reloads, rate of fire, burst, damage, spread, switching and grenades. */
+  private updateWeapons(dt: number, ctl: Controls): void {
+    const g = this.gear;
+    const p = this.player;
+    if (ctl.swap) switchWeapon(g);
+    if (ctl.reload && startReload(g)) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
+    const t = tickGear(g, dt, !!ctl.fire);
+    p.fireCd = g.cooldown;
+    if (t.dry) this.events.push({ type: "dry", x: p.x, y: p.y, z: p.z });
+    if (t.reloaded) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
+    if (t.shots > 0) this.firePlayer();
+    if (ctl.grenade) this.throwGrenade();
+    this.updateGrenades(dt);
+  }
+
+  private eyeHeight(): number {
+    return this.player.crouch ? EYE_CROUCH : EYE;
+  }
+
+  throwGrenade(): boolean {
+    const p = this.player;
+    const g = this.gear;
+    if (!p.alive || g.grenades <= 0) return false;
+    g.grenades -= 1;
+    const cp = Math.cos(p.pitch);
+    const dx = -Math.sin(p.yaw) * cp;
+    const dy = Math.sin(p.pitch);
+    const dz = -Math.cos(p.yaw) * cp;
+    this.grenades.push({
+      x: p.x + dx * 0.7,
+      y: p.y + 1.35,
+      z: p.z + dz * 0.7,
+      vx: dx * NADE_THROW,
+      vy: dy * NADE_PITCH_LIFT + NADE_LIFT,
+      vz: dz * NADE_THROW,
+      fuse: NADE_FUSE_MIN + this.rnd() * NADE_FUSE_SPAN,
+    });
+    this.events.push({ type: "throw", x: p.x, y: p.y, z: p.z });
+    return true;
+  }
+
+  private updateGrenades(dt: number): void {
+    const out = this.out;
+    for (const n of this.grenades) {
+      n.fuse -= dt;
+      n.vy -= 18 * dt;
+      // Horizontal: slide along walls, bounce off them.
+      this.world.moveCircle(n.x, n.z, n.y, n.vx * dt, n.vz * dt, 0.19, out);
+      if (Math.abs(out.x - n.x - n.vx * dt) > 1e-4) n.vx *= -0.4;
+      if (Math.abs(out.z - n.z - n.vz * dt) > 1e-4) n.vz *= -0.4;
+      n.x = out.x;
+      n.z = out.z;
+      n.y += n.vy * dt;
+      const gy = this.world.groundY(n.x, n.z, n.y, 0.6) + 0.19;
+      if (n.y <= gy) {
+        n.y = gy;
+        if (n.vy < 0) n.vy *= -0.4;
+        if (Math.abs(n.vy) < 1) n.vy = 0;
+        n.vx *= 0.82;
+        n.vz *= 0.82;
+      }
     }
+    for (const n of this.grenades) if (n.fuse <= 0) this.blast(n.x, n.y, n.z);
+    this.grenades = this.grenades.filter((n) => n.fuse > 0);
+  }
+
+  /** Grenade blast: kills zombies (and any civilian caught in it, which counts as friendly fire). */
+  blast(x: number, y: number, z: number): void {
+    const c = this.crowd;
+    this.events.push({ type: "blast", x, y, z });
+    c.hearNoise(x, y, z, 45);
+    for (let i = 0; i < c.count; i++) {
+      const k = c.kind[i];
+      if (k !== KIND_ZOMBIE && k !== KIND_CIV) continue;
+      const d = Math.hypot(c.x[i] - x, c.z[i] - z);
+      if (d > NADE_BLAST || Math.abs(c.y[i] + 1 - y) > 3) continue;
+      if (!this.world.los(x, y + 0.4, z, c.x[i], c.y[i] + 1, c.z[i])) continue;
+      c.damage(i, NADE_DAMAGE * (1 - 0.6 * (d / NADE_BLAST)));
+    }
+    const p = this.player;
+    const dp = Math.hypot(p.x - x, p.z - z);
+    if (p.alive && dp < NADE_BLAST && Math.abs(p.y + 1 - y) < 3 && this.world.los(x, y + 0.4, z, p.x, p.y + 1, p.z)) {
+      p.hp -= 60 * (1 - dp / NADE_BLAST);
+      if (p.hp <= 0) {
+        p.alive = false;
+        this.lossReason = "You were caught in your own blast.";
+      }
+    }
+  }
+
+  /** Walk over an ammo crate to refill every weapon (crates respawn after a while). */
+  private updateCrates(): void {
+    const p = this.player;
+    const crates = this.map.ammoCrates;
+    for (let i = 0; i < crates.length; i++) {
+      const cr = crates[i];
+      if (this.time - this.crateTaken[i] < CRATE_RESPAWN) continue;
+      if (Math.abs(cr.y - p.y) > 1.5 || Math.hypot(cr.x - p.x, cr.z - p.z) > CRATE_REACH) continue;
+      this.crateTaken[i] = this.time;
+      crateRefill(this.gear);
+      this.events.push({ type: "ammo", x: cr.x, y: cr.y, z: cr.z });
+    }
+  }
+
+  /** True while crate `i` is available to pick up. */
+  crateReady(i: number): boolean {
+    return this.time - this.crateTaken[i] >= CRATE_RESPAWN;
   }
 
   /** A door the player could barricade right now (for the HUD button), or -1. */
@@ -306,25 +489,30 @@ export class Sim {
 
   private firePlayer(): void {
     const p = this.player;
+    const w = currentWeapon(this.gear);
+    const def = WEAPONS[w.id];
     const cp = Math.cos(p.pitch);
     const dx = -Math.sin(p.yaw) * cp;
     const dy = Math.sin(p.pitch);
     const dz = -Math.cos(p.yaw) * cp;
-    this.shoot(p.x, p.y + EYE, p.z, dx, dy, dz, 0.012, true);
-    this.events.push({ type: "shot", x: p.x, y: p.y + EYE, z: p.z });
+    // Aim down sights tightens the spread by 55%, as in Urban Front.
+    const spread = def.spread * (1 - 0.55 * this.ads) * (p.crouch ? 0.8 : 1);
+    const eye = p.y + this.eyeHeight();
+    for (let i = 0; i < def.pellets; i++) this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
+    this.events.push({ type: "shot", x: p.x, y: eye, z: p.z, weapon: w.id });
     this.crowd.hearNoise(p.x, p.y, p.z, 38);
   }
 
   /** Fire one hitscan round. Returns the actor index hit (or -1). */
-  shoot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, spread: number, byPlayer: boolean): number {
+  shoot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, spread: number, byPlayer: boolean, damage = BOT_DAMAGE, range = 70): number {
     void byPlayer;
     const sx = dx + (this.rnd() - 0.5) * spread * 2;
     const sy = dy + (this.rnd() - 0.5) * spread * 2;
     const sz = dz + (this.rnd() - 0.5) * spread * 2;
     const l = Math.hypot(sx, sy, sz);
-    const hit = this.crowd.raycast(ox, oy, oz, sx / l, sy / l, sz / l, 70);
+    const hit = this.crowd.raycast(ox, oy, oz, sx / l, sy / l, sz / l, range);
     if (hit) {
-      this.crowd.damage(hit.index, RIFLE_DAMAGE);
+      this.crowd.damage(hit.index, damage);
       return hit.index;
     }
     return -1;
@@ -466,6 +654,9 @@ export class Sim {
           h.bot.y = h.groundY;
           h.bot.roping = false;
           h.bot.alive = true;
+          // The squad brings ammo: a full refill for the player as each team lands.
+          resupply(this.gear);
+          this.events.push({ type: "resupply", x: h.bot.x, y: h.bot.y, z: h.bot.z });
           const c = this.crowd;
           c.x[h.bot.slot] = h.bot.x;
           c.y[h.bot.slot] = h.bot.y;
@@ -560,7 +751,7 @@ export class Sim {
         if (ok) {
           b.fireCd = 0.4;
           const spread = mode === "follow" ? 0.05 : mode === "tactical" ? 0.03 : 0.015;
-          this.shoot(bx, by + 1.5, bz, dx / l, dy / l, dz / l, spread, false);
+          this.shoot(bx, by + 1.5, bz, dx / l, dy / l, dz / l, spread, false, BOT_DAMAGE, WEAPONS.rifle.range);
           this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz });
           this.crowd.hearNoise(bx, by, bz, 30);
         }

@@ -125,6 +125,22 @@ h2 { margin: 0 0 0.5em; font-size: 2em; }
 #btn-pause { left: 50%; top: calc(6px + var(--safe-top)); margin-left: -24px; }
 #btn-cam { right: calc(clamp(88px, 30vh, 148px) + 12px + var(--safe-right)); top: calc(6px + var(--safe-top)); }
 .hbtn.active { background: rgba(255, 255, 255, 0.35); }
+/* Urban Front's right-hand cluster: reload / ADS / grenade / swap / crouch / sprint stacked above FIRE and JUMP. */
+#btn-reload { right: calc(18px + var(--safe-right)); bottom: calc(clamp(80px, 29vh, 124px) + 22px + var(--safe-bottom)); }
+#btn-ads { right: calc(clamp(88px, 31vh, 140px) + 24px + var(--safe-right)); bottom: calc(clamp(60px, 21vh, 100px) + 22px + var(--safe-bottom)); }
+#btn-swap { right: calc(clamp(88px, 31vh, 140px) + 24px + var(--safe-right) + clamp(44px, 13vh, 58px)); bottom: calc(14px + var(--safe-bottom)); }
+#btn-nade { right: calc(18px + var(--safe-right) + clamp(44px, 13vh, 58px)); bottom: calc(clamp(80px, 29vh, 124px) + 22px + var(--safe-bottom)); }
+#btn-crouch { left: calc(10px + var(--safe-left)); bottom: calc(clamp(60px, 22vh, 100px) + 70px + var(--safe-bottom)); }
+#btn-sprint { left: calc(10px + var(--safe-left) + clamp(44px, 13vh, 58px)); bottom: calc(clamp(60px, 22vh, 100px) + 70px + var(--safe-bottom)); }
+.hbtn.on { background: rgba(120, 200, 140, 0.45); }
+#ammo {
+  position: absolute; right: calc(10px + var(--safe-right)); top: calc(clamp(70px, 24vh, 96px) + var(--safe-top)); padding: 0.2em 0.7em; border-radius: 10px;
+  background: rgba(0, 0, 0, 0.6); border: 1px solid var(--line); font-variant-numeric: tabular-nums; font-size: 0.8em; pointer-events: none; display: flex; gap: 0.5em; align-items: baseline;
+}
+#ammo span { font-size: 1.4em; font-weight: 800; }
+#ammo.low span#ammo-mag { color: #ff7b6b; }
+#ammo em { font-style: normal; border-left: 1px solid var(--line); padding-left: 0.5em; }
+#ammo em::before { content: "NADE "; opacity: 0.7; font-size: 0.8em; }
 
 #rotate-hint { display: none; position: absolute; inset: 0; z-index: 50; place-items: center; background: rgba(5, 9, 7, 0.96); font-size: 1.3em; text-align: center; padding: 20px; }
 @media (orientation: portrait) and (pointer: coarse) { #rotate-hint { display: grid; } }

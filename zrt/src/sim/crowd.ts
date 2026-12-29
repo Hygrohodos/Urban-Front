@@ -11,7 +11,6 @@ import {
   CIV_SPEED,
   CIV_WALK,
   RULES,
-  SHUT_DOOR_HP,
   BARRICADE_HP,
   TOUCH_RADIUS,
   ZOMBIE_BASH_DPS,
@@ -54,10 +53,12 @@ export interface Human {
 }
 
 export interface SimEvent {
-  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn";
+  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply";
   x: number;
   y: number;
   z: number;
+  /** Weapon id for "shot" events (picks the gunshot sound). */
+  weapon?: string;
 }
 
 export interface CrowdHooks {
@@ -732,12 +733,13 @@ export class Crowd {
           if (di >= 0) {
             const door = this.nav.map.doors[di];
             if (door.barricadeHp <= 0) {
-              door.shutHp = SHUT_DOOR_HP;
+              door.shutHp = RULES[this.difficulty].shutDoorHp;
               door.openTarget = 0;
             }
           }
           this.state[i] = C_HIDE;
-          this.timer[i] = 25 + this.rnd() * 25;
+          const ht = RULES[this.difficulty].hideTime;
+          this.timer[i] = ht[0] + this.rnd() * (ht[1] - ht[0]);
         } else {
           this.state[i] = C_WAIT;
           this.timer[i] = 4 + this.rnd() * 4;
@@ -766,9 +768,7 @@ export class Crowd {
   private civSense(i: number, near: boolean, reaction: "early" | "sight" | "attack"): void {
     const state = this.state[i];
     if (state === C_HIDE) return;
-    const range = near
-      ? reaction === "early" ? 28 : reaction === "sight" ? 18 : 2.4
-      : reaction === "early" ? 12 : reaction === "sight" ? 9 : 1.5;
+    const range = RULES[this.difficulty].civNotice[near ? 0 : 1];
     let threatX = 0;
     let threatZ = 0;
     let threat = false;
@@ -865,9 +865,10 @@ export class Crowd {
       this.path[i] = null;
       this.speed[i] = 0;
       const flag = this.nav.map.nav.flag[this.lastNode[i]];
-      if ((flag === 1 || flag === 3) && this.rnd() < 0.6) {
+      const lurk = RULES[this.difficulty].zombieLurk;
+      if ((flag === 1 || flag === 3) && this.rnd() < lurk.chance) {
         this.state[i] = Z_LURK;
-        this.timer[i] = 30 + this.rnd() * 90;
+        this.timer[i] = lurk.min + this.rnd() * (lurk.max - lurk.min);
       } else {
         this.state[i] = Z_WANDER;
         this.timer[i] = 1 + this.rnd() * 5;
@@ -903,7 +904,7 @@ export class Crowd {
   }
 
   private zombieSense(i: number, near: boolean, player: Human, bots: Human[]): void {
-    const sight = near ? 22 : 12;
+    const sight = RULES[this.difficulty].zombieSight[near ? 0 : 1];
     const ex = this.x[i];
     const ey = this.y[i];
     const ez = this.z[i];
@@ -977,7 +978,7 @@ export class Crowd {
         tx = b.x; ty = b.y; tz = b.z; valid = true;
       }
     }
-    if (!valid || Math.hypot(tx - this.x[i], tz - this.z[i]) > 45) {
+    if (!valid || Math.hypot(tx - this.x[i], tz - this.z[i]) > RULES[this.difficulty].zombieChaseLose) {
       // Lost the target: check the last known position, then go back to wandering.
       this.target[i] = NO_TARGET;
       this.state[i] = Z_SEEK;

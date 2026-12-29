@@ -153,6 +153,8 @@ export interface MapData {
   nav: NavData;
   streetCenters: number[];
   playerSpawn: { x: number; z: number };
+  /** Ammo crates in a few buildings (walk over one to refill every weapon). */
+  ammoCrates: { x: number; y: number; z: number; building: number }[];
   /** Footprints where there is no terrain at y=0 (basement stairwell holes). */
   basementFootprints: { x0: number; x1: number; z0: number; z1: number }[];
 }

@@ -168,6 +168,22 @@ export class ZrtAudio {
         case "kill":
           if (d < 60) this.burst(e.x, e.y + 1, e.z, 500, 0.12, 0.3);
           break;
+        case "reload":
+          this.burst(px, py + 1.4, pz, 900, 0.08, 0.25, 4);
+          break;
+        case "dry":
+          this.burst(px, py + 1.4, pz, 2400, 0.04, 0.3, 6);
+          break;
+        case "throw":
+          this.burst(px, py + 1.4, pz, 600, 0.1, 0.2, 2);
+          break;
+        case "blast":
+          if (d < 160) this.burst(e.x, e.y, e.z, 140, 0.7, 1.0, 0.7);
+          break;
+        case "ammo":
+        case "resupply":
+          this.burst(px, py + 1.4, pz, 1300, 0.15, 0.3, 5);
+          break;
         default:
           break;
       }
