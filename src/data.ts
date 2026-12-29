@@ -169,10 +169,14 @@ export const UPGRADES: UpgradeDef[] = [
 export const DIFFICULTY_KEY = "urban-front-difficulty";
 
 export const DIFFICULTY: Record<Difficulty, DifficultyParams> = {
-  easy: { reaction: 0.75, spread: 1.9, fireDelay: 1.35, coverChance: 0.4, nadeInterval: 2.2, nadeChance: 0.35, capture: 0.88 },
-  normal: { reaction: 0, spread: 1, fireDelay: 1, coverChance: 1, nadeInterval: 1, nadeChance: 1, capture: 1 },
-  hard: { reaction: 0.25, spread: 0.55, fireDelay: 0.85, coverChance: 1, nadeInterval: 0.6, nadeChance: 1, capture: 1.12 },
+  easy: { reaction: 0.75, spread: 1.9, fireDelay: 1.35, coverChance: 0.4, nadeInterval: 2.2, nadeChance: 0.35, capture: 0.88, teamwork: 0 },
+  // Normal Red tracks a little tighter and fires a touch faster than the Blue baseline (DIFFICULTY_BASE).
+  normal: { reaction: 0, spread: 0.85, fireDelay: 0.94, coverChance: 1, nadeInterval: 0.9, nadeChance: 1, capture: 1, teamwork: 1 },
+  hard: { reaction: 0.25, spread: 0.55, fireDelay: 0.85, coverChance: 1, nadeInterval: 0.6, nadeChance: 1, capture: 1.12, teamwork: 1.6 },
 };
+
+/** Unscaled behaviour used for Blue units, the player's own shots and spectator modes. */
+export const DIFFICULTY_BASE: DifficultyParams = { reaction: 0, spread: 1, fireDelay: 1, coverChance: 1, nadeInterval: 1, nadeChance: 1, capture: 1, teamwork: 0 };
 
 export function isDifficulty(v: unknown): v is Difficulty {
   return v === "easy" || v === "normal" || v === "hard";

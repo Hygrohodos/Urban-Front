@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
-import { DIFFICULTY, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
+import { capturePhase, stepCapture } from "./capture";
+import { DIFFICULTY, DIFFICULTY_BASE, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
 import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
 import { buildMap } from "./maps";
@@ -392,7 +393,6 @@ interface TurretState {
   model: ReturnType<typeof makeTurret>;
 }
 
-const CAPTURE_TIME = 7;
 const PLAYER_RESPAWN = 10;
 const REPLAY_HZ = 25;
 const REPLAY_SECONDS = 5;
@@ -621,6 +621,10 @@ export class Game {
   private mapId: MapId = "residential";
   private night = false;
   private difficulty: Difficulty = "normal";
+  /** Red bases lost or neutralized recently: bots gather and retake them together until `until`. */
+  private rally = new Map<string, { since: number; until: number }>();
+  /** Per-bot side-lane waypoint chosen for a flanking push. */
+  private flankGoal = new Map<number, { x: number; z: number; until: number }>();
   /** Per-actor shot gate for AI reaction time, and consecutive stuck counts. */
   private reactGate = new Map<number, { last: number; until: number }>();
   private stuckStreak = new Map<number, number>();
@@ -1302,6 +1306,8 @@ export class Game {
     this.replayShownShots.clear();
     this.replayShownBlasts.clear();
     this.nav.clear();
+    this.rally.clear();
+    this.flankGoal.clear();
     this.stuckSample.clear();
     this.progress.clear();
     this.stuckAnchor.clear();
@@ -2306,7 +2312,7 @@ export class Game {
     const state = typeof weapon === "string" ? null : weapon;
     if (actor.cooldown > 0 || actor.reload > 0) return;
     if (!fromPlayer && !this.shotIsClear(actor)) return;
-    const dp = fromPlayer ? DIFFICULTY.normal : this.diffFor(actor);
+    const dp = fromPlayer ? DIFFICULTY_BASE : this.diffFor(actor);
     if (!fromPlayer && dp.reaction > 0) {
       // Reaction time: a pause before the first shot after the AI has not been shooting for a moment.
       const gate = this.reactGate.get(actor.id) ?? { last: -99, until: 0 };
@@ -2352,7 +2358,7 @@ export class Game {
 
   /** Difficulty tuning for an AI actor: only the enemy (Red) side scales, and never in spectator modes. */
   private diffFor(actor: Actor): DifficultyParams {
-    if (actor.faction !== "red" || this.spectator()) return DIFFICULTY.normal;
+    if (actor.faction !== "red" || this.spectator()) return DIFFICULTY_BASE;
     return DIFFICULTY[this.difficulty];
   }
 
@@ -3382,6 +3388,15 @@ export class Game {
       me.goalZ = threatened.def.z;
       return;
     }
+    if (this.teamwork(me) > 0 && me.hp >= 60) {
+      const rally = this.rallyBase(me, 60);
+      if (rally) {
+        const g = this.rallyGoal(me, rally);
+        me.goalX = g.x;
+        me.goalZ = g.z;
+        return;
+      }
+    }
     const options = this.bases.filter((b) => b.owner !== "red" && !b.locked);
     options.sort((a, b) => Math.hypot(a.def.x - me.x, a.def.z - me.z) - Math.hypot(b.def.x - me.x, b.def.z - me.z));
     const pick = options[0];
@@ -3962,8 +3977,9 @@ export class Game {
         gx = flank.x;
         gz = flank.z;
       } else if (objective) {
-        gx = objective.def.x;
-        gz = objective.def.z;
+        const team = this.teamGoal(bot, objective);
+        gx = team ? team.x : objective.def.x;
+        gz = team ? team.z : objective.def.z;
       }
       if (!squad && bot.nades <= 0 && !bot.holding && enemyDist > 22) {
         const crate = this.nearestNadeCrate(bot, 16);
@@ -4030,6 +4046,140 @@ export class Game {
       bot.nades = Math.min(NADE_CAP, bot.nades + 2);
       this.log("pickup", `${bot.label} grabbed grenade at ${pickup.def.x.toFixed(0)},${pickup.def.z.toFixed(0)}.`);
     }
+  }
+
+  /** Teamwork strength for a Red AI actor (0 on Easy, in spectator modes and for Blue). */
+  private teamwork(actor: Actor): number {
+    if (actor.faction !== "red" || this.spectator()) return 0;
+    return this.diffFor(actor).teamwork;
+  }
+
+  /** Nearest Red base that is under attack or was just lost, within reach of `actor`. */
+  private rallyBase(actor: Actor, reach = 70): BaseState | null {
+    let best: BaseState | null = null;
+    let bestD = reach;
+    for (const base of this.bases) {
+      const lost = this.rally.get(base.def.id);
+      const threatened = base.owner === "red" && (base.contested || this.baseHasEnemy(base, "red"));
+      const retake = Boolean(lost && lost.until > this.time && base.owner !== "red" && !base.locked);
+      if (!threatened && !retake) continue;
+      const d = Math.hypot(base.def.x - actor.x, base.def.z - actor.z);
+      if (d < bestD) {
+        bestD = d;
+        best = base;
+      }
+    }
+    return best;
+  }
+
+  /** Gather near the base first, then push in together once enough Red bots have arrived (or after a short wait). */
+  private rallyGoal(bot: Actor, base: BaseState): { x: number; z: number } {
+    const dx = bot.x - base.def.x;
+    const dz = bot.z - base.def.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const standoff = base.def.radius + 9;
+    const stage = { x: base.def.x + (dx / len) * standoff, z: base.def.z + (dz / len) * standoff };
+    if (len <= standoff + 3) return { x: base.def.x, z: base.def.z };
+    const mates = this.bots.filter((b) => b.alive && b.faction === "red" && !b.holding && Math.hypot(b.x - base.def.x, b.z - base.def.z) < 70);
+    const gathered = mates.filter((b) => Math.hypot(b.x - stage.x, b.z - stage.z) < 14).length;
+    const need = Math.min(3, Math.max(1, Math.ceil(mates.length * 0.5)));
+    const waited = this.time - (this.rally.get(base.def.id)?.since ?? this.time) > 10;
+    if (gathered >= need || waited) return { x: base.def.x, z: base.def.z };
+    return stage;
+  }
+
+  /** Bots close to the Red commander shadow its push: take a flank slot ahead of it, or go after a threat to it. */
+  private escortGoal(bot: Actor): { x: number; z: number } | null {
+    const cmd = this.commander;
+    if (!cmd?.alive || cmd.faction !== bot.faction || cmd.turretId) return null;
+    if (Math.hypot(cmd.x - bot.x, cmd.z - bot.z) > 30) return null;
+    const threat = this.living().find((u) => u.faction !== bot.faction && Math.hypot(u.x - cmd.x, u.z - cmd.z) < 20);
+    if (threat) return { x: threat.x + bot.strafe * 2, z: threat.z };
+    const gx = cmd.goalX - cmd.x;
+    const gz = cmd.goalZ - cmd.z;
+    const len = Math.hypot(gx, gz);
+    if (len < 6) return null;
+    const fx = gx / len;
+    const fz = gz / len;
+    const side = bot.id % 2 === 0 ? 1 : -1;
+    const row = 3 + (bot.id % 3) * 2;
+    return { x: cmd.x + fx * row - fz * side * 4.5, z: cmd.z + fz * row + fx * side * 4.5 };
+  }
+
+  /** Small groups (consecutive ids) swing through a side-lane waypoint instead of funnelling down the middle. */
+  private flankWaypoint(bot: Actor, objective: BaseState, power: number): { x: number; z: number } | null {
+    const group = Math.floor(bot.id / 2) % Math.max(2, Math.round(4 - power * 1.5));
+    if (group !== 0) return null;
+    const held = this.flankGoal.get(bot.id);
+    if (held) {
+      if (held.until > this.time && Math.hypot(held.x - bot.x, held.z - bot.z) > 4) return held;
+      this.flankGoal.delete(bot.id);
+      if (held.until > this.time) return null;
+    }
+    const ax = bot.x;
+    const az = bot.z;
+    const bx = objective.def.x - ax;
+    const bz = objective.def.z - az;
+    const len = Math.hypot(bx, bz);
+    if (len < 30) return null;
+    const wantRight = Math.floor(bot.id / 2) % 2 === 0;
+    let best: { x: number; z: number } | null = null;
+    let bestScore = Infinity;
+    for (const wp of this.city.waypoints) {
+      const px = wp.x - ax;
+      const pz = wp.z - az;
+      const t = (px * bx + pz * bz) / (len * len);
+      if (t < 0.25 || t > 0.8) continue;
+      const side = (bx * pz - bz * px) / len;
+      if (Math.abs(side) < 11 || Math.abs(side) > 40) continue;
+      // Prefer the requested side, then the closest lane to the direct line.
+      const score = Math.abs(side) + ((side > 0) === wantRight ? 0 : 25) + Math.abs(t - 0.5) * 10;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: wp.x, z: wp.z };
+      }
+    }
+    if (!best) return null;
+    const picked = { ...best, until: this.time + 14 };
+    this.flankGoal.set(bot.id, picked);
+    return picked;
+  }
+
+  /** Red teamwork goal when a bot has no fight to take: rally, escort, flank, else null (use the plain objective). */
+  private teamGoal(bot: Actor, objective: BaseState | null): { x: number; z: number } | null {
+    const power = this.teamwork(bot);
+    if (power <= 0 || bot.holding) return null;
+    const rally = this.rallyBase(bot);
+    if (rally) return this.rallyGoal(bot, rally);
+    const escort = power >= 1 ? this.escortGoal(bot) : null;
+    if (escort) return escort;
+    if (objective) return this.flankWaypoint(bot, objective, power);
+    return null;
+  }
+
+  /** Red-held base next to a neutral or Blue base (its nearest neighbours are not all Red). */
+  private frontLine(base: BaseState): boolean {
+    const others = this.bases.filter((b) => b !== base);
+    if (!others.length) return false;
+    const dist = (b: BaseState) => Math.hypot(b.def.x - base.def.x, b.def.z - base.def.z);
+    const nearest = Math.min(...others.map(dist));
+    return others.some((b) => dist(b) <= nearest * 1.4 && b.owner !== base.owner);
+  }
+
+  /** Proactive watch: one Red bot per front-line base takes a free turret before enemies arrive. */
+  private watchTurretBase(bot: Actor): BaseState | null {
+    if (this.teamwork(bot) <= 0) return null;
+    const base = this.bases.find((b) => b.owner === bot.faction && this.insideBaseZone(bot.x, bot.z, b, 1.2));
+    if (!base || !this.frontLine(base)) return null;
+    if (bot.turretId) {
+      const turret = this.turrets.find((t) => t.id === bot.turretId);
+      return turret && turret.baseId === base.def.id ? base : null;
+    }
+    if (this.turrets.some((t) => t.baseId === base.def.id && t.manned)) return null;
+    const lowest = this.bots
+      .filter((b) => b.alive && b.faction === bot.faction && !b.holding && !b.turretId && this.insideBaseZone(b.x, b.z, base, 1.2))
+      .reduce<Actor | null>((m, b) => (!m || b.id < m.id ? b : m), null);
+    return lowest?.id === bot.id ? base : null;
   }
 
   private botObjective(bot: Actor): BaseState | null {
@@ -5217,19 +5367,32 @@ export class Game {
         this.tickSpawn(base, dt);
         continue;
       }
-      if (base.capturing && base.capturing !== faction) base.progress = 0;
-      base.capturing = faction;
       const rate = this.spectator()
         ? 1
         : faction === "blue"
           ? 1 + this.save.upgrades.capture * 0.08
           : 0.92;
-      base.progress += (dt / CAPTURE_TIME) * rate;
-      if (base.progress >= 1) {
-        const previous = base.owner;
-        base.owner = faction;
-        base.progress = 0;
-        base.capturing = null;
+      const step = stepCapture(base, faction, dt, rate);
+      if (step && (step.neutralized || step.captured) && step.previous === "red") {
+        this.rally.set(base.def.id, { since: this.time, until: this.time + 50 });
+      }
+      if (step?.neutralized) {
+        // Stage 1 done: enemy flag drops, base is unowned, enemy spawning stops (tickSpawn skips neutral).
+        base.spawn = BOT_SPAWN_GAP;
+        base.spawnPaused = false;
+        base.spawnBlock = "";
+        if (!this.spectator()) {
+          if (step.previous === "blue") this.audio.baseLost();
+          else this.audio.capture();
+          this.alertBanner(`BASE NEUTRALIZED — ${base.def.name}`);
+        }
+        this.announce(`${faction === "blue" ? "Blue" : "Red"} neutralized ${base.def.name}`);
+        this.log("neutralize", `${faction === "blue" ? "Blue" : "Red"} neutralized ${base.def.name}.`);
+        this.refreshLocks();
+        this.resetBaseTurrets(base.def.id);
+      }
+      if (step?.captured) {
+        const previous = step.previous;
         if (!this.spectator() && faction === "red" && previous === "blue") {
           this.audio.baseLost();
           this.audio.radio("lost");
@@ -5679,7 +5842,7 @@ export class Game {
           base.owner === bot.faction &&
           this.insideBaseZone(bot.x, bot.z, base, 1.2) &&
           (base.contested || this.baseHasEnemy(base, bot.faction)),
-      ) ?? null
+      ) ?? this.watchTurretBase(bot)
     );
   }
 
@@ -7226,8 +7389,12 @@ export class Game {
           : inside.owner === "blue"
             ? "Secured"
             : inside.capturing === "blue"
-              ? "Capturing"
-              : "Stand to capture";
+              ? capturePhase(inside.owner, "blue") === "neutralize"
+                ? "NEUTRALIZING"
+                : "CAPTURING"
+              : inside.owner === "neutral"
+                ? "Neutral — stand to capture"
+                : "Stand to neutralize";
       const arc = $("capture-arc") as unknown as SVGCircleElement;
       const amount = inside.owner === "blue" ? 1 : inside.capturing === "blue" ? inside.progress : 0;
       arc.style.strokeDashoffset = String(188.4 * (1 - amount));
