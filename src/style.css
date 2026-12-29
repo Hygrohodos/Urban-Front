@@ -507,11 +507,11 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 .tactical-left { z-index: 4; }
 .stick-zone { position: absolute; left: 0; top: calc(132px + var(--safe-top)); bottom: 0; width: 42%; z-index: 1; }
 .aim-zone { position: absolute; right: 0; top: calc(48px + var(--safe-top)); bottom: 0; width: 52%; z-index: 1; }
-.stick-base { left: calc(18px + var(--safe-left)); bottom: calc(16px + var(--safe-bottom)); width: 108px; height: 108px; }
+.stick-base { left: calc(10px + var(--safe-left)); bottom: calc(10px + var(--safe-bottom)); width: 108px; height: 108px; }
 /* The aim ring is hidden at rest; it only appears under the finger while dragging. */
 .aim-base { left: auto; right: calc(18px + var(--safe-right)); opacity: 0; transition: opacity 0.12s; }
 .aim-base.live { opacity: 1; }
-.touch-btn.fire-left { left: calc(26px + var(--safe-left)); bottom: calc(144px + var(--safe-bottom)); width: 64px; height: 64px; }
+.touch-btn.fire-left { position: absolute; left: calc(18px + var(--safe-left)); bottom: calc(130px + var(--safe-bottom)); width: 64px; height: 64px; }
 .touch-btn.crouch { right: calc(10px + var(--safe-right)); bottom: calc(16px + var(--safe-bottom)); width: 52px; height: 40px; }
 .touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(68px + var(--safe-bottom)); width: 52px; height: 40px; }
 .touch-btn.ads { right: calc(10px + var(--safe-right)); bottom: calc(120px + var(--safe-bottom)); width: 52px; height: 38px; }
@@ -529,7 +529,8 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   #minimap { top: calc(4px + var(--safe-top)); width: 84px; height: 84px; }
   .tactical-left { top: calc(92px + var(--safe-top)); }
   .stick-base { width: 96px; height: 96px; }
-  .touch-btn.fire-left { left: calc(26px + var(--safe-left)); bottom: calc(128px + var(--safe-bottom)); width: 56px; height: 56px; }
+  .stick-zone { top: calc(122px + var(--safe-top)); }
+  .touch-btn.fire-left { left: calc(18px + var(--safe-left)); bottom: calc(116px + var(--safe-bottom)); width: 56px; height: 56px; }
   .touch-btn.crouch { right: calc(10px + var(--safe-right)); bottom: calc(10px + var(--safe-bottom)); width: 52px; height: 40px; }
   .touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(58px + var(--safe-bottom)); width: 52px; height: 40px; }
   .touch-btn.ads { right: calc(10px + var(--safe-right)); bottom: calc(106px + var(--safe-bottom)); width: 52px; height: 38px; }

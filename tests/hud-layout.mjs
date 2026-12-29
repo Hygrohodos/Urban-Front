@@ -37,9 +37,20 @@ for (const [name, width, height] of [["landscape", 844, 390], ["portrait", 390, 
       const e = hit(r.left + r.width / 2, r.top + r.height / 2);
       if (!e || !(e === document.querySelector(s) || document.querySelector(s).contains(e))) covered.push(s);
     }
+    const R = (s) => document.querySelector(s).getBoundingClientRect();
+    const layout = [];
+    for (const b of document.querySelectorAll(".touch-btn")) {
+      if (b.closest(".aim-cluster")) continue;
+      if (getComputedStyle(b).position !== "absolute") layout.push(`${b.id || b.className} not position:absolute`);
+    }
+    const sb = R("#stick-base"), fl = R("#btn-fire-left"), mm = R("#minimap"), tl = R(".tactical-left");
+    if (sb.left > 24 || innerHeight - sb.bottom > 24) layout.push("stick-base not in bottom-left corner");
+    if (fl.bottom > sb.top) layout.push("fire-left not above stick-base");
+    if (fl.top < mm.bottom || fl.top < tl.bottom) layout.push("fire-left overlaps minimap/tactical-left");
     const mid = hit(innerWidth * 0.7, innerHeight * 0.45);
-    return { overlaps, offscreen, covered, aimHit: mid && (mid.id || mid.className) };
+    return { layout, overlaps, offscreen, covered, aimHit: mid && (mid.id || mid.className) };
   });
+  if (res.layout.length) failures.push(`${name}: ${res.layout.join(", ")}`);
   if (res.overlaps.length) failures.push(`${name}: overlapping ${res.overlaps.join(", ")}`);
   if (res.offscreen.length) failures.push(`${name}: off-screen ${res.offscreen.join(", ")}`);
   if (res.covered.length) failures.push(`${name}: covered ${res.covered.join(", ")}`);
