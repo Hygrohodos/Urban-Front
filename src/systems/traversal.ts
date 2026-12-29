@@ -136,12 +136,27 @@ export class AiTraversal {
 
   private finish(id: number): void {
     const travel = this.active.get(id);
-    if (travel?.canopy) this.scene.remove(travel.canopy);
+    if (travel?.canopy) {
+      travel.canopy.visible = false;
+      this.scene.remove(travel.canopy);
+      travel.canopy.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.geometry.dispose();
+          (m.material as THREE.Material).dispose();
+        }
+      });
+    }
     this.active.delete(id);
   }
 
   cancel(id: number): void {
     this.finish(id);
+  }
+
+  /** Drop traversals (and canopies) for actors that are no longer alive. */
+  prune(isLive: (id: number) => boolean): void {
+    for (const id of [...this.active.keys()]) if (!isLive(id)) this.finish(id);
   }
 
   clear(): void {

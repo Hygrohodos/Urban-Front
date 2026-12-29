@@ -26,7 +26,7 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
@@ -288,6 +288,11 @@ interface KillCam {
   z: number;
   yaw: number;
   pitch: number;
+  /** Killed by a grenade, rocket, car or propane blast: the replay looks from the thrower toward the impact. */
+  explosive: boolean;
+  /** Weapon shown as the killer's viewmodel during the replay (null for turrets and explosives). */
+  gun: WeaponId | null;
+  gunFlash: boolean;
 }
 
 interface ReplayUnit {
@@ -552,6 +557,7 @@ export class Game {
   private stats: MatchStats = emptyStats();
   private viewmodel = makeViewmodel();
   private viewFlash = 0;
+  private lastDry = -9;
   private sky: THREE.Mesh;
   private onEnd: (stats: MatchStats, save: SaveData) => void;
   private bound = false;
@@ -639,6 +645,8 @@ export class Game {
   /** Parachute state for the player. */
   private chuteEquipped = false;
   private chuteOpen = false;
+  private strafeFlipAt = new Map<number, number>();
+  private detour = new Map<number, { side: number; until: number }>();
   private chuteMesh: THREE.Group | null = null;
   private peakY = 0;
   private zipRide: { zip: number; reverse: boolean; t: number; dur: number } | null = null;
@@ -781,6 +789,8 @@ export class Game {
       if (this.player.reload > 0) return false;
       const w = this.currentWeapon();
       if (w.mag <= 0) return false;
+      // Scoped in with the sniper rifle: the player lines up and fires every shot manually.
+      if (w.id === "sniper" && this.ads) return false;
       range = WEAPONS[w.id].range;
     }
     const cam = this.camera.position;
@@ -1331,6 +1341,7 @@ export class Game {
     this.climbQueued = false;
     this.mantle = null;
     this.ladder = null;
+    this.closeChute();
     this.aiTravel.clear();
     this.aiWalk.clear();
     this.aiHops.clear();
@@ -1697,6 +1708,9 @@ export class Game {
   private settleActors(dt: number): void {
     const list = [this.commander, ...this.extraCommanders, ...this.bots];
     if (this.spectator() && this.player) list.push(this.player);
+    // Safety net: no canopy outlives its actor (dead, removed or restarted).
+    const live = new Set(list.filter((a) => a?.alive).map((a) => a.id));
+    this.aiTravel.prune((id) => live.has(id));
     for (const a of list) {
       if (!a || !a.alive || a.turretId || this.aiTravel.busy(a.id)) {
         if (a) this.fallVy.delete(a.id);
@@ -2182,6 +2196,8 @@ export class Game {
         sprint: isPlayer && this.sprinting,
         aim: aimed ? 1 : 0.45,
         reloading: a.reload > 0,
+        weapon: isPlayer ? this.currentWeapon().id : a.weapon,
+        reloadFrac: a.reload > 0 ? 1 - a.reload / Math.max(0.2, WEAPONS[isPlayer ? this.currentWeapon().id : a.weapon].reload) : 0,
       });
       if (isPlayer && !a.alive && this.firstPerson) a.model.root.visible = false;
     }
@@ -2375,7 +2391,13 @@ export class Game {
       if (this.time < gate.until) return;
     }
     if (state && state.mag <= 0) {
-      if (fromPlayer) this.reload();
+      if (fromPlayer) {
+        if (this.time - this.lastDry > 0.3) {
+          this.lastDry = this.time;
+          this.audio.dry();
+        }
+        this.reload();
+      }
       return;
     }
     if (!state && actor.mag <= 0) {
@@ -2917,6 +2939,7 @@ export class Game {
     const feedKiller = target.lastHitBy ? this.actorById(target.lastHitBy) : null;
     this.pushFeed(feedKiller, target, this.pendingBlow?.weapon ?? feedKiller?.weapon ?? "impact", this.headshotFlag);
     if (target.kind === "player") {
+      this.closeChute();
       this.releaseSquad();
       this.loseStreak();
       this.ads = false;
@@ -2926,6 +2949,7 @@ export class Game {
     }
     target.alive = false;
     target.hp = 0;
+    this.aiTravel.cancel(target.id);
     // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
@@ -3999,7 +4023,7 @@ export class Game {
     const turret = objective ? this.hostileTurret(bot, objective) : null;
     if (bot.think <= 0) {
       bot.think = 0.35 + Math.random() * 0.25;
-      bot.strafe *= -1;
+      this.flipStrafe(bot);
       let gx = bot.x;
       let gz = bot.z;
       if (squad) {
@@ -4566,6 +4590,14 @@ export class Game {
     if (!this.pathBlocked(end.x, end.z, x, z, eye) || Math.hypot(x - end.x, z - end.z) <= 1.2) steps.push({ x, z });
   }
 
+  /** Flip the strafe/detour side, at most once per ~0.9s, so bots commit to a side instead of oscillating. */
+  private flipStrafe(actor: Actor, force = false): void {
+    const last = this.strafeFlipAt.get(actor.id) ?? -10;
+    if (!force && this.time - last < 0.9) return;
+    this.strafeFlipAt.set(actor.id, this.time);
+    actor.strafe *= -1;
+  }
+
   private unstickBot(bot: Actor): void {
     if (this.aiFrozen) return;
     if (bot.turretId || this.aiTravel.busy(bot.id) || Math.hypot(bot.goalX - bot.x, bot.goalZ - bot.z) < 1.35) {
@@ -4599,7 +4631,7 @@ export class Game {
     this.nav.delete(actor.id);
     this.ladderIntent.delete(actor.id);
     this.aiWalk.delete(actor.id);
-    actor.strafe *= -1;
+    this.flipStrafe(actor, true);
     actor.think = 0;
     if (actor.holding || actor.turretId) return;
     if (actor.y > 6 && this.city.dropPoints.length && streak >= 3 && !this.aiTravel.busy(actor.id)) {
@@ -4983,7 +5015,13 @@ export class Game {
     );
     if (dist < 0.6 && !climbing) return;
     if (dist < 0.08) return;
-    actor.yaw = Math.atan2(dx, dz);
+    const goalYaw = Math.atan2(dx, dz);
+    if (actor.kind === "player") actor.yaw = goalYaw;
+    else {
+      // Turn smoothly toward the goal so yaw cannot snap back and forth against a wall.
+      const d = Math.atan2(Math.sin(goalYaw - actor.yaw), Math.cos(goalYaw - actor.yaw));
+      actor.yaw += Math.abs(d) < 0.01 ? d : Math.sign(d) * Math.min(Math.abs(d), 9 * dt);
+    }
     const pace = actor.kind === "player" ? 1 : this.diffFor(actor).capture;
     const step = actor.speed * scale * pace * (actor.crouch ? 0.62 : 1) * dt;
     const beforeX = actor.x;
@@ -4994,7 +5032,12 @@ export class Game {
       let bestX = actor.x;
       let bestZ = actor.z;
       let bestScore = Math.hypot(actor.goalX - actor.x, actor.goalZ - actor.z);
-      const turns = actor.strafe >= 0 ? [0.7, -0.7, 1.3, -1.3, 1.9, -1.9, 2.5] : [-0.7, 0.7, -1.3, 1.3, -1.9, 1.9, -2.5];
+      let detour = this.detour.get(actor.id);
+      if (!detour || detour.until < this.time) {
+        detour = { side: actor.strafe >= 0 ? 1 : -1, until: this.time + 0.8 };
+        this.detour.set(actor.id, detour);
+      }
+      const turns = detour.side >= 0 ? [0.7, -0.7, 1.3, -1.3, 1.9, -1.9, 2.5] : [-0.7, 0.7, -1.3, 1.3, -1.9, 1.9, -2.5];
       for (const turn of turns) {
         actor.x = beforeX;
         actor.z = beforeZ;
@@ -5272,10 +5315,12 @@ export class Game {
       this.grounded = true;
     }
     if (this.chuteOpen && this.grounded) this.closeChute();
-    if (this.chuteMesh) {
+    if (this.chuteOpen && this.chuteMesh) {
       this.chuteMesh.position.set(this.player.x, this.player.y, this.player.z);
       this.chuteMesh.rotation.y = this.yaw;
       this.chuteMesh.visible = !this.firstPerson;
+    } else if (this.chuteMesh) {
+      this.closeChute();
     }
     this.place(this.player);
   }
@@ -5305,8 +5350,18 @@ export class Game {
 
   private closeChute(): void {
     this.chuteOpen = false;
-    if (this.chuteMesh) this.scene.remove(this.chuteMesh);
+    const mesh = this.chuteMesh;
     this.chuteMesh = null;
+    if (!mesh) return;
+    mesh.visible = false;
+    this.scene.remove(mesh);
+    mesh.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) {
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+    });
   }
 
   private zipStationNear(): ZipStation | null {
@@ -5334,6 +5389,7 @@ export class Game {
     if (index < 0) return;
     const zip = this.city.zips[index];
     const length = Math.hypot(zip.bx - zip.ax, zip.bz - zip.az);
+    this.closeChute();
     this.zipRide = { zip: index, reverse: station.end === "b", t: 0, dur: length / ZIP_SPEED };
     this.grounded = false;
     this.vy = 0;
@@ -5616,6 +5672,7 @@ export class Game {
 
   private enterMortar(pit: MortarState): void {
     if (this.mannedMortar || !this.player.alive) return;
+    this.closeChute();
     this.mannedMortar = pit;
     this.ladder = null;
     this.mantle = null;
@@ -5774,6 +5831,7 @@ export class Game {
   private enterTurret(turret: TurretState): void {
     if (turret.disabled > 0 || turret.manned) return;
     this.exitTurret();
+    this.closeChute();
     this.mannedTurret = turret;
     turret.manned = true;
     turret.gunnerId = this.player.id;
@@ -7014,6 +7072,9 @@ export class Game {
       z: this.player.z,
       yaw: Number.isFinite(this.yaw) ? this.yaw : 0,
       pitch: Number.isFinite(this.pitch) ? this.pitch : 0,
+      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar"].includes(weaponKey),
+      gun: null,
+      gunFlash: false,
     };
     this.recordReplay();
   }
@@ -7075,14 +7136,24 @@ export class Game {
     const delta = end.clone().sub(start);
     const length = delta.length();
     if (length < 0.08) return;
+    // Replay tracers are fatter, fully opaque and live longer than live ones so the lethal shot reads clearly.
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.012, length, 5, 1, true),
-      new THREE.MeshBasicMaterial({ color: shot.color, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.CylinderGeometry(0.045, 0.03, length, 6, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xfff2b0, transparent: true, opacity: 1, depthWrite: false, fog: false }),
     );
     mesh.position.copy(start).add(end).multiplyScalar(0.5);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
     this.scene.add(mesh);
-    this.replayFx.push({ mesh, until: shot.t + 0.16 });
+    this.replayFx.push({ mesh, until: shot.t + 0.32 });
+    // Muzzle flash at the start and an impact spark at the end of the beam.
+    const flash = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe08a, fog: false }));
+    flash.position.copy(start);
+    this.scene.add(flash);
+    this.replayFx.push({ mesh: flash, until: shot.t + 0.1 });
+    const spark = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffd070, transparent: true, opacity: 0.95, fog: false }));
+    spark.position.copy(end);
+    this.scene.add(spark);
+    this.replayFx.push({ mesh: spark, until: shot.t + 0.28 });
   }
 
   private spawnReplayBlast(blast: ReplayBlast): void {
@@ -7224,6 +7295,27 @@ export class Game {
       yaw = turretPose?.yaw ?? killer.yaw;
       pitch = turretPose?.pitch ?? killer.pitch;
       chase = false;
+      const playTime = Math.min(this.killCam.clipEnd, this.killCam.clipStart + Math.max(0, this.time - this.killCam.deathAt));
+      if (this.killCam.explosive) {
+        // Grenade / rocket / propane kills: look from the thrower toward the blast that killed the player.
+        let best: ReplayBlast | null = null;
+        for (const blast of this.replayBlasts) {
+          if (blast.t < this.killCam.deathAt - 1.5 || blast.t > this.killCam.deathAt + 0.3) continue;
+          const d = Math.hypot(blast.x - this.player.x, blast.z - this.player.z);
+          if (!best || d < Math.hypot(best.x - this.player.x, best.z - this.player.z)) best = blast;
+        }
+        if (best) {
+          const dx = best.x - x;
+          const dz = best.z - z;
+          const dy = best.y + 0.6 - y;
+          yaw = Math.atan2(dx, dz);
+          pitch = Math.atan2(dy, Math.hypot(dx, dz));
+        }
+      }
+      // Show the killer's own weapon as a first-person viewmodel, firing in time with the recorded shots.
+      const killerActor = this.actorById(killerId!);
+      this.killCam.gun = turretPose || this.killCam.explosive || !killerActor ? null : killerActor.weapon;
+      this.killCam.gunFlash = this.replayShots.some((s) => s.t <= playTime && playTime - s.t < 0.08 && Math.hypot(s.ax - x, s.az - z) < 2.5);
     } else {
       const victim = this.sampleReplayUnit(frame, next, alpha, this.player.id);
       if (victim && this.finitePose(victim.x, victim.y, victim.z, victim.yaw, victim.pitch)) {
@@ -7364,9 +7456,18 @@ export class Game {
       this.camera.position.z += (Math.random() - 0.5) * 0.22 * s;
       this.camera.rotateZ((Math.random() - 0.5) * 0.05 * s);
     }
-    this.viewmodel.visible = fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
+    const replayGun = replaying && this.killCam ? this.killCam.gun : null;
+    this.viewmodel.visible = replayGun
+      ? true
+      : fpView && !this.scoped() && this.player.alive && !this.mannedTurret && !this.mannedMortar && !this.overhead && !this.killCam;
+    if (this.viewmodel.visible) {
+      const held = replayGun ?? this.currentWeapon().id;
+      if (this.viewmodel.userData.weapon !== held) setViewmodelWeapon(this.viewmodel, held);
+      const reloadLen = Math.max(0.2, WEAPONS[held].reload);
+      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1);
+    }
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
-    if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && this.viewFlash > 0;
+    if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
     if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
@@ -7389,6 +7490,20 @@ export class Game {
       : this.player.reload > 0
         ? "RELOADING"
         : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
+    const gunLive = this.player.alive && !this.spectator() && !this.mannedTurret && !this.mannedMortar && !this.killCam;
+    const reloading = gunLive && this.player.reload > 0;
+    const empty = gunLive && !reloading && weapon.mag <= 0;
+    const ammoEl = $("ammo-text");
+    ammoEl.classList.toggle("empty", empty);
+    ammoEl.classList.toggle("low", gunLive && !empty && weapon.mag / def.mag < 0.25);
+    const warn = $("ammo-warn");
+    warn.classList.toggle("hidden", !empty);
+    if (empty) warn.textContent = weapon.reserve > 0 ? "RELOAD" : "EMPTY";
+    $("reload-ring").classList.toggle("hidden", !reloading);
+    if (reloading) {
+      const frac = Math.max(0, Math.min(1, 1 - this.player.reload / Math.max(0.2, def.reload)));
+      ($("reload-arc") as unknown as SVGElement).style.strokeDashoffset = String(175.93 * (1 - frac));
+    }
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
     $("match-clock").textContent = this.clockText();
