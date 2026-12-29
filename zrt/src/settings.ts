@@ -10,6 +10,8 @@ export interface Settings {
   quality: Quality;
   sensitivity: number;
   stress: boolean;
+  /** Auto-fire: null = default (on for touch devices only), like Urban Front. */
+  autoFire: boolean | null;
   population: number;
   coins: number;
   bestStars: Record<Difficulty, number>;
@@ -31,6 +33,7 @@ export function loadSettings(): Settings {
     quality: autoQuality(),
     sensitivity: 0.9,
     stress: false,
+    autoFire: null,
     population: DEFAULT_POPULATION,
     coins: 0,
     bestStars: { easy: 0, medium: 0, hard: 0 },
@@ -40,6 +43,7 @@ export function loadSettings(): Settings {
     if (raw.difficulty === "easy" || raw.difficulty === "medium" || raw.difficulty === "hard") s.difficulty = raw.difficulty;
     if (QUALITIES.includes(raw.quality)) s.quality = raw.quality;
     if (typeof raw.sensitivity === "number") s.sensitivity = Math.max(0.3, Math.min(2, raw.sensitivity));
+    if (typeof raw.autoFire === "boolean") s.autoFire = raw.autoFire;
     if (typeof raw.stress === "boolean") s.stress = raw.stress;
     if (typeof raw.population === "number") s.population = Math.max(STRESS_MIN, Math.min(STRESS_MAX, raw.population));
     if (typeof raw.coins === "number") s.coins = Math.max(0, raw.coins);
