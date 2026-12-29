@@ -59,6 +59,11 @@ export interface AABB {
   maxY: number;
   /** Part of a walkable staircase: never a mantle/CLIMB target. */
   stair?: boolean;
+  /**
+   * A whole staircase flight as one sloped collider. The walkable top rises along the run axis from the
+   * low end (`yLow`) toward `yRaw`, capped at `maxY`, passing through the middle of each visible step.
+   */
+  ramp?: { alongX: boolean; lowAtMin: boolean; yLow: number; yRaw: number };
 }
 
 export interface BaseDef {

@@ -5,6 +5,7 @@ import { isMapId, MAPS } from "./maps";
 import type { MapId } from "./map";
 import type { Difficulty, SaveData, UpgradeId, WeaponId } from "./types";
 import { QUALITIES, loadHeadBob, loadQuality, saveHeadBob, saveQuality } from "./settings";
+import { matchCoinCap } from "./coins";
 import "./style.css";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
@@ -363,7 +364,7 @@ function onMatchEnd(stats: MatchStats, next: SaveData): void {
     <div><span>Coins: base captures</span><strong>${stats.coinBreakdown.captures}</strong></div>
     <div><span>Coins: ${stats.won ? "victory" : "match result"}</span><strong>${stats.coinBreakdown.result}</strong></div>
     <div><span>Coins: early victory time bonus</span><strong>${stats.coinBreakdown.timeBonus}</strong></div>
-    <div><span>Coins earned (max 50)</span><strong>${stats.coins}</strong></div>
+    <div><span>Coins earned (your cap: ${matchCoinCap(save.upgrades.coins)})</span><strong>${stats.coins}</strong></div>
     <div><span>Coin balance</span><strong>${save.coins}</strong></div>`
   }`;
 }

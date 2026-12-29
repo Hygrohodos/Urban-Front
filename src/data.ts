@@ -183,7 +183,7 @@ export const UPGRADES: UpgradeDef[] = [
   { id: "speed", name: "Move Speed", blurb: "+4% movement", max: 5, costs: [90, 180, 300, 480, 700] },
   { id: "capture", name: "Capture Speed", blurb: "+8% capture rate", max: 5, costs: [110, 220, 380, 580, 850] },
   { id: "spawn", name: "Bot Support", blurb: "Faster Blue soldiers", max: 5, costs: [125, 250, 425, 650, 950] },
-  { id: "coins", name: "Coin Multiplier", blurb: "+10% coins earned (50/match cap still applies)", max: 5, costs: [150, 300, 500, 750, 1050] },
+  { id: "coins", name: "Coin Multiplier", blurb: "+10% coins and +10 match coin cap per level (50 at level 0, 100 at level 5)", max: 5, costs: [150, 300, 500, 750, 1050] },
 ];
 
 export const DIFFICULTY_KEY = "urban-front-difficulty";

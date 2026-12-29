@@ -8,7 +8,8 @@ const failures = [];
 const BASELINE = { docks: 3, bridges: 12 };
 try {
   const { buildMap } = await server.ssrLoadModule("/src/maps/index.ts");
-  const { decorateMap } = await server.ssrLoadModule("/src/world/props.ts");
+  const { boxTopAt } = await server.ssrLoadModule("/src/collision.ts");
+  const { decorateMap } =await server.ssrLoadModule("/src/world/props.ts");
   for (const id of ["residential", "mainstreet", "docks", "bridges", "railyard"]) {
     const a = buildMap(id, false);
     const b = buildMap(id, true);
@@ -19,7 +20,7 @@ try {
     let bad = 0;
     for (const wp of a.waypoints) {
       const gy = a.groundHeight(wp.x, wp.z);
-      if (a.colliders.some((c) => c.minY <= gy + 0.9 && c.maxY >= gy + 1.0 && wp.x > c.minX && wp.x < c.maxX && wp.z > c.minZ && wp.z < c.maxZ)) bad++;
+      if (a.colliders.some((c) => c.minY <= gy + 0.9 && boxTopAt(c, wp.x, wp.z) >= gy + 1.0 && wp.x > c.minX && wp.x < c.maxX && wp.z > c.minZ && wp.z < c.maxZ)) bad++;
     }
     if (bad > (BASELINE[id] ?? 0)) failures.push(`${id}: ${bad} waypoints inside colliders after dressing`);
     for (const base of a.bases) {

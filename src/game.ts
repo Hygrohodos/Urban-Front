@@ -4,7 +4,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { GameAudio } from "./audio";
-import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, supportHeightAt, sweepSphere } from "./collision";
+import { boxTopAt, collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, supportHeightAt, sweepSphere } from "./collision";
 import { capturePhase, stepCapture } from "./capture";
 import { DIFFICULTY, DIFFICULTY_BASE, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
@@ -50,6 +50,18 @@ import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
 import { animateSoldier, DEATH_FALL, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
+import {
+  BOT_KILL_COIN_CAP,
+  COIN_BOT_KILL,
+  COIN_CAPTURE,
+  COIN_COMMANDER_KILL,
+  COIN_DEFEAT,
+  COIN_HOME_CAPTURE,
+  COIN_VICTORY,
+  earlyWinBonus,
+  matchCoinCap,
+  nonBonusCoinCap,
+} from "./coins";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
 export interface MatchStats {
@@ -62,12 +74,6 @@ export interface MatchStats {
   won: boolean;
 }
 
-/** Hard cap on coins earned in one match. */
-export const MATCH_COIN_CAP = 50;
-/** Bot kills stop paying after this many coins, so farming bots can't fill the cap alone. */
-const BOT_KILL_COIN_CAP = 10;
-/** Max early-victory bonus (scaled by the fraction of the 10-minute timer left). */
-const EARLY_WIN_BONUS_MAX = 12;
 const emptyStats = (): MatchStats => ({
   captures: 0,
   botKills: 0,
@@ -2819,7 +2825,7 @@ export class Game {
       let boom = rocket.life <= 0 || rocket.y < this.city.groundHeight(rocket.x, rocket.z);
       if (!boom) {
         for (const box of collidersNear(this.city.colliders, rocket.x - 0.2, rocket.x + 0.2, rocket.z - 0.2, rocket.z + 0.2)) {
-          if (rocket.x > box.minX && rocket.x < box.maxX && rocket.z > box.minZ && rocket.z < box.maxZ && rocket.y > box.minY && rocket.y < box.maxY) {
+          if (rocket.x > box.minX && rocket.x < box.maxX && rocket.z > box.minZ && rocket.z < box.maxZ && rocket.y > box.minY && rocket.y < boxTopAt(box, rocket.x, rocket.z)) {
             boom = true;
             break;
           }
@@ -3346,7 +3352,7 @@ export class Game {
       this.commanderRespawn = COMMANDER_RESPAWN;
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.commanderKills += 1;
-        this.award(3, "Commander down", "kills");
+        this.award(COIN_COMMANDER_KILL, "Commander down", "kills");
       }
       this.announce("Enemy commander eliminated.");
     } else {
@@ -3357,7 +3363,7 @@ export class Game {
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.botKills += 1;
         // Bot kills pay 1 coin each, up to BOT_KILL_COIN_CAP in total.
-        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(1, "Eliminated", "kills");
+        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(COIN_BOT_KILL, "Eliminated", "kills");
       }
     }
   }
@@ -6120,7 +6126,7 @@ export class Game {
         }
         if (faction === "blue") {
           this.stats.captures += 1;
-          this.award(base.def.home ? 6 : 3, "Base captured", "captures");
+          this.award(base.def.home ? COIN_HOME_CAPTURE : COIN_CAPTURE, "Base captured", "captures");
         }
         this.refreshLocks();
         this.resetBaseTurrets(base.def.id);
@@ -7506,10 +7512,10 @@ export class Game {
         this.log("end", `${won ? "Blue" : "Red"} captured the enemy headquarters. Match over. Score ${blue.total} to ${red.total}.`);
       }
     } else {
-      this.award(won ? 8 : 1, won ? "Victory" : "Defeat", "result");
+      this.award(won ? COIN_VICTORY : COIN_DEFEAT, won ? "Victory" : "Defeat", "result");
       if (won && this.time < MATCH_SECONDS) {
         // Early Victory Time Bonus: proportional to the share of the 10-minute timer left.
-        const bonus = Math.round(EARLY_WIN_BONUS_MAX * (1 - this.time / MATCH_SECONDS));
+        const bonus = earlyWinBonus(this.time, MATCH_SECONDS);
         if (bonus > 0) this.award(bonus, "Early victory", "timeBonus");
       }
       writeSave(this.save);
@@ -7586,7 +7592,12 @@ export class Game {
   private award(base: number, label: string, kind: keyof MatchStats["coinBreakdown"]): void {
     if (this.spectator()) return;
     const wanted = Math.round(base * coinMultiplier(this.save));
-    const amount = Math.max(0, Math.min(wanted, MATCH_COIN_CAP - this.stats.coins));
+    const level = this.save.upgrades.coins;
+    // Only the early-victory bonus may use the top share of the cap, so a timer win stays well below it.
+    const isBonus = kind === "timeBonus";
+    const limit = isBonus ? matchCoinCap(level) : nonBonusCoinCap(level);
+    const used = isBonus ? this.stats.coins : this.stats.coins - this.stats.coinBreakdown.timeBonus;
+    const amount = Math.max(0, Math.min(wanted, limit - used));
     if (amount <= 0) return;
     this.save.coins += amount;
     this.stats.coins += amount;
@@ -8116,7 +8127,7 @@ export class Game {
       this.camera.position.copy(head).add(offset.multiplyScalar(allowed));
       for (const box of collidersNear(this.city.colliders, this.camera.position.x - 0.3, this.camera.position.x + 0.3, this.camera.position.z - 0.3, this.camera.position.z + 0.3)) {
         const p = this.camera.position;
-        if (p.x > box.minX && p.x < box.maxX && p.z > box.minZ && p.z < box.maxZ && p.y > box.minY && p.y < box.maxY) {
+        if (p.x > box.minX && p.x < box.maxX && p.z > box.minZ && p.z < box.maxZ && p.y > box.minY && p.y < boxTopAt(box, p.x, p.z)) {
           this.camera.position.lerp(head, 0.72);
         }
       }

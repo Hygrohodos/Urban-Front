@@ -70,14 +70,25 @@ try {
     indexColliders(city.colliders);
     const stairs = city.colliders.filter((c) => c.stair);
     check(stairs.length > 0, `${id}: no tagged stairs`);
-    const flights = groupFlights(stairs);
+    // Each flight is a single sloped ramp collider.
+    const flights = stairs.filter((c) => c.ramp).map((c) => [c]);
+    check(stairs.every((c) => c.ramp), `${id}: every flight is a merged ramp (found ${stairs.filter((c) => !c.ramp).length} loose steps)`);
     let tested = 0;
     for (const f of flights) {
-      if (f.length < 3) continue;
-      const sorted = [...f].sort((a, b) => a.maxY - b.maxY);
-      const lo = center(sorted[0]);
-      const hi = center(sorted[sorted.length - 1]);
-      const topY = sorted[sorted.length - 1].maxY;
+      const ramp = f[0];
+      const r = ramp.ramp;
+      const cx = (ramp.minX + ramp.maxX) / 2;
+      const cz = (ramp.minZ + ramp.maxZ) / 2;
+      const inset = 0.2;
+      const pt = (low) => {
+        const atMin = low === r.lowAtMin;
+        if (r.alongX) return { x: atMin ? ramp.minX + inset : ramp.maxX - inset, z: cz };
+        return { x: cx, z: atMin ? ramp.minZ + inset : ramp.maxZ - inset };
+      };
+      const sorted = [{ ...ramp, minY: ramp.minY, maxY: ramp.minY }];
+      const lo = pt(true);
+      const hi = pt(false);
+      const topY = ramp.maxY;
       const len = Math.hypot(hi.x - lo.x, hi.z - lo.z);
       const dx = (hi.x - lo.x) / len;
       const dz = (hi.z - lo.z) / len;
