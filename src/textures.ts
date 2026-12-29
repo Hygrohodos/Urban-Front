@@ -6,7 +6,7 @@ import * as THREE from "three";
  * vertex/material colour, so each map keeps its existing palette and just gains grime and detail.
  * In headless (node) runs there is no `document`, so every lookup returns null and materials stay flat.
  */
-export type TexKind = "asphalt" | "concrete" | "brick" | "panel" | "corrugated" | "steel" | "sandbag" | "wood";
+export type TexKind = "asphalt" | "concrete" | "brick" | "panel" | "corrugated" | "steel" | "sandbag" | "wood" | "grass" | "dirt" | "rust";
 
 /** World metres covered by one texture tile. */
 export const TEX_TILE: Record<TexKind, number> = {
@@ -18,6 +18,9 @@ export const TEX_TILE: Record<TexKind, number> = {
   steel: 3,
   sandbag: 1.6,
   wood: 1.6,
+  grass: 5,
+  dirt: 5,
+  rust: 2.4,
 };
 
 const SIZE: Record<TexKind, number> = {
@@ -29,6 +32,9 @@ const SIZE: Record<TexKind, number> = {
   steel: 128,
   sandbag: 128,
   wood: 128,
+  grass: 256,
+  dirt: 256,
+  rust: 128,
 };
 
 const cache = new Map<TexKind, THREE.CanvasTexture | null>();
@@ -98,6 +104,63 @@ function paintTexture(kind: TexKind, c: Ctx, s: number): void {
         }
         c.stroke();
       }
+      break;
+    }
+    case "grass": {
+      c.fillStyle = "#b9c6a4";
+      c.fillRect(0, 0, s, s);
+      speckle(c, 3600, s, r, 0.4, 0.3);
+      for (let i = 0; i < 900; i++) {
+        c.strokeStyle = `rgba(${r() < 0.5 ? "40,70,24" : "190,210,150"},${0.1 + r() * 0.18})`;
+        c.lineWidth = 1;
+        const x = r() * s;
+        const y = r() * s;
+        c.beginPath();
+        c.moveTo(x, y);
+        c.lineTo(x + (r() - 0.5) * 4, y - 3 - r() * 5);
+        c.stroke();
+      }
+      grime(c, s, r, 8, 0.1);
+      break;
+    }
+    case "dirt": {
+      c.fillStyle = "#c2b49c";
+      c.fillRect(0, 0, s, s);
+      speckle(c, 4200, s, r, 0.5, 0.4);
+      for (let i = 0; i < 260; i++) {
+        const g = 90 + r() * 110;
+        c.fillStyle = `rgba(${g},${g * 0.95},${g * 0.85},${0.25 + r() * 0.3})`;
+        c.beginPath();
+        c.arc(r() * s, r() * s, 0.8 + r() * 1.8, 0, Math.PI * 2);
+        c.fill();
+      }
+      grime(c, s, r, 9, 0.14);
+      break;
+    }
+    case "rust": {
+      c.fillStyle = "#c7b8a8";
+      c.fillRect(0, 0, s, s);
+      for (let x = 0; x < s; x += s / 16) {
+        c.fillStyle = "rgba(0,0,0,0.16)";
+        c.fillRect(x, 0, 2, s);
+        c.fillStyle = "rgba(255,255,255,0.1)";
+        c.fillRect(x + 3, 0, 2, s);
+      }
+      for (let i = 0; i < 28; i++) {
+        const x = r() * s;
+        const y = r() * s;
+        const rad = 4 + r() * 16;
+        const g = c.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, "rgba(140,64,22,0.55)");
+        g.addColorStop(1, "rgba(140,64,22,0)");
+        c.fillStyle = g;
+        c.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      }
+      for (let i = 0; i < 14; i++) {
+        c.fillStyle = `rgba(90,40,14,${0.2 + r() * 0.25})`;
+        c.fillRect(r() * s, r() * s, 1 + r() * 2, 6 + r() * 26);
+      }
+      speckle(c, 900, s, r, 0.4, 0.2);
       break;
     }
     case "concrete": {
@@ -278,6 +341,9 @@ const ROUGH_BASE: Record<TexKind, number> = {
   steel: 0.5,
   sandbag: 1,
   wood: 0.82,
+  grass: 1,
+  dirt: 0.97,
+  rust: 0.7,
 };
 
 /** Normal + roughness maps derived from the colour canvas (luminance as height), cached per kind. */
@@ -399,6 +465,10 @@ export function classifyBox(w: number, h: number, d: number, color: number, emis
   if (color === 0xb7a27a) return "sandbag";
   if (color === 0x6b5a3e) return "wood";
   const big = Math.max(w, d);
+  // Green slabs read as lawn, tan ones as bare dirt, rust-orange metal boxes as weathered paint.
+  if (h <= 0.3 && Math.min(w, d) >= 2.5 && g > r + 8 && g > b + 8) return "grass";
+  if (h <= 0.3 && Math.min(w, d) >= 2.5 && r > b + 24 && r > g && lum > 90) return "dirt";
+  if (h >= 1 && big < 3.5 && r > g + 28 && g >= b && r > 110) return "rust";
   // Flat slabs: dark ones read as tarmac, lighter ones as pavement.
   if (h <= 0.3 && Math.min(w, d) >= 2.5) return lum < 90 ? "asphalt" : "concrete";
   // Tall walls and building shells.

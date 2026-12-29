@@ -132,7 +132,7 @@ export class Fx {
   }
 
   /** Bullet impact: dust + sparks and a bullet hole facing back along the shot. */
-  impact(end: THREE.Vector3, dir: THREE.Vector3, kind: "wall" | "metal" | "flesh"): void {
+  impact(end: THREE.Vector3, dir: THREE.Vector3, kind: "wall" | "metal" | "flesh" | "ground"): void {
     const d = this.density;
     const r = () => Math.random() - 0.5;
     if (kind === "flesh") {
@@ -146,11 +146,17 @@ export class Fx {
     for (let i = 0; i < Math.round(4 * d) + 1; i++) {
       this.dust.emit(end.x, end.y, end.z, -dir.x * 0.8 + r() * 0.8, 0.3 + Math.random() * 0.6, -dir.z * 0.8 + r() * 0.8, 0xa59d90, 0.7 + Math.random() * 0.4);
     }
-    if (kind === "wall") {
+    if (kind === "wall" || kind === "ground") {
       const m = this.holes[this.holeNext];
       this.holeNext = (this.holeNext + 1) % this.holes.length;
-      m.position.copy(end).addScaledVector(dir, -0.03);
-      m.lookAt(end.x - dir.x, end.y - dir.y, end.z - dir.z);
+      if (kind === "ground") {
+        // Flat on the ground, facing up.
+        m.position.set(end.x, end.y + 0.03, end.z);
+        m.lookAt(end.x, end.y + 1, end.z);
+      } else {
+        m.position.copy(end).addScaledVector(dir, -0.03);
+        m.lookAt(end.x - dir.x, end.y - dir.y, end.z - dir.z);
+      }
       m.visible = true;
     }
   }

@@ -113,6 +113,12 @@ function buildSoldierGeos(faction: Faction, commander: boolean): SoldierGeos {
     box(0.42, 0.46, 0.2, dark, 0, 0.42, -0.29), // backpack
     box(0.34, 0.12, 0.22, 0x3a3a30, 0, 0.1, -0.28), // lower pouch
     box(0.5, 0.12, 0.36, 0x23272b, 0, 0.04, 0), // belt
+    box(0.14, 0.2, 0.1, 0x2b2f2a, 0.3, -0.04, 0.12), // hip holster
+    box(0.2, 0.06, 0.04, cloth, -0.3, 0.52, 0.24), // team patch (uniform colour)
+    box(0.5, 0.1, 0.38, dark, 0, 0.74, 0), // collar / neck gaiter
+    box(0.3, 0.14, 0.06, 0x3a3f33, 0, 0.62, -0.4), // rolled mat on the pack
+    box(0.06, 0.34, 0.06, 0x23272b, -0.14, 0.6, 0.22), // plate-carrier straps
+    box(0.06, 0.34, 0.06, 0x23272b, 0.14, 0.6, 0.22),
   ];
   if (commander) {
     torso.push(
@@ -139,12 +145,19 @@ function buildSoldierGeos(faction: Faction, commander: boolean): SoldierGeos {
       box(0.42, 0.06, 0.1, 0x23272b, 0, 0.3, -0.18), // rear skirt
       box(0.32, 0.1, 0.05, 0x0d1a24, 0, 0.22, 0.17), // visor
       box(0.05, 0.06, 0.1, 0x23272b, 0.2, 0.38, 0.05), // helmet rail
+      box(0.3, 0.05, 0.04, 0x3a3f33, 0, 0.45, 0.2), // helmet cover band
+      box(0.06, 0.12, 0.06, 0x23272b, -0.16, 0.1, 0.12), // chin strap
+      box(0.06, 0.12, 0.06, 0x23272b, 0.16, 0.1, 0.12),
+      box(0.14, 0.05, 0.06, 0x23272b, 0, 0.5, 0.12), // NVG mount
     );
   }
   const leg: Part[] = [
     box(0.21, 0.62, 0.24, dark, 0, -0.31, 0),
     box(0.23, 0.14, 0.1, pad, 0, -0.4, 0.14), // knee pad
     box(0.23, 0.16, 0.34, 0x1b1c1e, 0, -0.7, 0.05), // boot
+    box(0.25, 0.1, 0.26, pad, 0, -0.03, 0), // thigh armour plate
+    box(0.22, 0.16, 0.08, pad, 0, -0.56, 0.1), // shin guard
+    box(0.25, 0.05, 0.26, 0x3a3a30, 0, -0.18, 0), // cargo strap
   ];
   const arm: Part[] = [
     box(0.15, 0.5, 0.15, cloth, 0, -0.25, 0),

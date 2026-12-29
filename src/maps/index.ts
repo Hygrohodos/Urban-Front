@@ -1,5 +1,6 @@
 import { buildCity, type CityMap, type MapId } from "../map";
 import { env } from "../world/env";
+import { decorateMap } from "../world/props";
 import { buildBridges } from "./bridges";
 import { buildDocks } from "./docks";
 import { buildMainStreet } from "./mainstreet";
@@ -29,11 +30,10 @@ export function isMapId(value: unknown): value is MapId {
  */
 export function buildMap(id: MapId, night: boolean): CityMap {
   env.night = night;
-  if (id === "mainstreet") return buildMainStreet();
-  if (id === "docks") return buildDocks();
-  if (id === "bridges") return buildBridges();
-  if (id === "railyard") return buildRailyard();
-  return buildCity();
+  const city =
+    id === "mainstreet" ? buildMainStreet() : id === "docks" ? buildDocks() : id === "bridges" ? buildBridges() : id === "railyard" ? buildRailyard() : buildCity();
+  decorateMap(city);
+  return city;
 }
 
 export type { CityMap, MapId };

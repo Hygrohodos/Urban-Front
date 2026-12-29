@@ -1,4 +1,8 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { GameAudio } from "./audio";
 import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
 import { capturePhase, stepCapture } from "./capture";
@@ -428,6 +432,7 @@ const GRAVITY = 24;
 const JUMP_HEIGHT = 0.5 * ONE_STORY_HEIGHT;
 const JUMP_SPEED = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
 const MANTLE_MAX = 0.75 * ONE_STORY_HEIGHT;
+const AUTO_VAULT_MAX = 1.5;
 const STEP_HEIGHT = 0.48;
 const TURRET_RANGE = 25; // was 19 (+30%)
 const AUTOFIRE_KEY = "urban-front-autofire";
@@ -487,6 +492,7 @@ function $(id: string): HTMLElement {
 export class Game {
   readonly audio = new GameAudio();
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.08, 220);
   private city: CityMap;
@@ -792,6 +798,14 @@ export class Game {
     this.camera.add(this.viewmodel);
     this.scene.add(this.camera);
     this.viewmodel.visible = false;
+    // Bloom: High quality only. Half-res, high threshold so only lamps, windows and muzzle flashes glow.
+    if (this.qp.bloom) {
+      const size = new THREE.Vector2(window.innerWidth, window.innerHeight);
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.composer.addPass(new UnrealBloomPass(size.clone().multiplyScalar(0.5), this.night ? 0.55 : 0.28, 0.5, this.night ? 0.8 : 0.92));
+      this.composer.addPass(new OutputPass());
+    }
     this.resize();
   }
 
@@ -2312,6 +2326,8 @@ export class Game {
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer?.setSize(w, h);
     this.touchMode = window.matchMedia("(pointer: coarse)").matches || w < 900;
     $("touch").classList.toggle("hidden", !this.touchMode || !this.running || !this.player.alive);
     $("desktop-hint").classList.toggle("hidden", this.touchMode || this.spectator());
@@ -2699,6 +2715,18 @@ export class Game {
         hitTurret = null;
       }
     }
+    // Ground hits: colliders only cover walls and props, so intersect the terrain for dust and a bullet pit.
+    let hitGround = false;
+    if (dir.y < -0.01 && !hitActor && !hitTurret && !hitCar && !hitTank) {
+      const gx = origin.x + dir.x * best;
+      const gz = origin.z + dir.z * best;
+      const gy = this.city.groundHeight(gx, gz);
+      const tg = (gy - origin.y) / dir.y;
+      if (tg > 0.05 && tg < best) {
+        best = tg;
+        hitGround = true;
+      }
+    }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
     let visualOrigin = origin;
     if (fromPlayer) {
@@ -2706,7 +2734,7 @@ export class Game {
       else if (!this.mannedTurret) visualOrigin = this.thirdPersonMuzzle();
     }
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
-    if (best < range - 0.01) this.fx.impact(end, dir, hitActor ? "flesh" : hitCar || hitTank || hitTurret ? "metal" : "wall");
+    if (best < range - 0.01) this.fx.impact(end, dir, hitGround ? "ground" : hitActor ? "flesh" : hitCar || hitTank || hitTurret ? "metal" : "wall");
     if (hitActor) {
       const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
       const falloff = defFalloff(best, range) * (headshot ? HEADSHOT_MULT : 1);
@@ -5608,7 +5636,7 @@ export class Game {
     return best;
   }
 
-  private findMantle(): { x: number; y: number; z: number } | null {
+  private findMantle(maxRise = MANTLE_MAX): { x: number; y: number; z: number } | null {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = this.player.x + fx * 0.85;
@@ -5617,7 +5645,7 @@ export class Game {
     for (const box of collidersNear(this.city.colliders, px - 0.4, px + 0.4, pz - 0.4, pz + 0.4)) {
       if (px < box.minX - 0.15 || px > box.maxX + 0.15 || pz < box.minZ - 0.15 || pz > box.maxZ + 0.15) continue;
       const rise = box.maxY - this.player.y;
-      if (rise < 0.55 || rise > MANTLE_MAX + 0.02) continue;
+      if (rise < 0.55 || rise > maxRise + 0.02) continue;
       const standX = Math.max(box.minX + 0.35, Math.min(box.maxX - 0.35, px + fx * 0.35));
       const standZ = Math.max(box.minZ + 0.35, Math.min(box.maxZ - 0.35, pz + fz * 0.35));
       if (!best || box.maxY > best.top) best = { x: standX, y: box.maxY, z: standZ, top: box.maxY };
@@ -5753,8 +5781,13 @@ export class Game {
       return;
     }
 
-    const mantle = this.findMantle();
-    if ((climb || jump) && mantle && this.grounded) {
+    // Auto-vault: running straight into a low obstacle (low wall, sandbags, crate) vaults over it without JMP.
+    const autoVault =
+      this.grounded && !this.crouch && this.slideT <= 0 && !this.hasMinigun() && -iz > 0.6 && Math.hypot(this.mvx, this.mvz) > 1.2
+        ? this.findMantle(AUTO_VAULT_MAX)
+        : null;
+    const mantle = autoVault ?? ((climb || jump) && this.grounded ? this.findMantle() : null);
+    if (mantle && this.grounded) {
       this.mantle = {
         t: 0,
         x0: this.player.x,
@@ -8119,7 +8152,8 @@ export class Game {
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
     if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
     if (replaying) this.restoreReplayVisuals();
   }
 

@@ -139,6 +139,13 @@ export function windows(batch: MeshBatch, x: number, z: number, w: number, h: nu
     const glow = lit ? 0xffc060 : 0x24384c;
     batch.box(x, y, z + d / 2 + 0.02, w * 0.72, 0.55, 0.08, glass, glow);
     batch.box(x, y, z - d / 2 - 0.02, w * 0.72, 0.55, 0.08, glass, glow);
+    // Window frames: sill, lintel and a centre mullion on both faces (visual trim only).
+    for (const sgn of [1, -1]) {
+      const fz = z + sgn * (d / 2 + 0.05);
+      batch.box(x, y - 0.34, fz, w * 0.78, 0.1, 0.14, 0x2b3034);
+      batch.box(x, y + 0.34, fz, w * 0.78, 0.1, 0.14, 0x2b3034);
+      batch.box(x, y, fz, 0.07, 0.6, 0.12, 0x2b3034);
+    }
   }
 }
 
@@ -193,7 +200,7 @@ export function buildCity(): CityMap {
   const half = MAP_HALF;
   const batch = new MeshBatch();
 
-  const ground = texturedPlane(half * 2 + 8, half * 2 + 8, 0x9a9488, "concrete");
+  const ground = texturedPlane(half * 2 + 8, half * 2 + 8, 0xa3ab92, "grass");
   group.add(ground);
 
   for (const { x, z, w, d } of ROADS) {

@@ -63,7 +63,7 @@ export function buildRailyard(): CityMap {
   const night = env.night;
   const extraWaypoints: Waypoint[] = [];
 
-  const ground = texturedPlane(HALF * 2 + 8, HALF * 2 + 8, 0x948f86, "concrete");
+  const ground = texturedPlane(HALF * 2 + 8, HALF * 2 + 8, 0xa09a8c, "dirt");
   group.add(ground);
   for (const { x, z, w, d } of RAIL_ROADS) {
     const road = texturedPlane(w, d, 0x636b74, "asphalt");
