@@ -57,6 +57,95 @@ class ColliderGrid {
 
 let grid: ColliderGrid | null = null;
 
+/**
+ * Marks the colliders added since `from` as staircase steps (walkable, never a CLIMB/vault target) and
+ * replaces each step by a run of thin slices rising at most ~0.1 apiece. The visual steps stay as built,
+ * but collision becomes a smooth ramp: the player circle (wider than a tread) can step onto it from any
+ * side without catching on the next riser, and walking down snaps to the slice below.
+ */
+export function tagStairs(boxes: AABB[], from: number): void {
+  const steps = boxes.slice(from);
+  const out: AABB[] = [];
+  // Consecutive steps of one flight touch and differ in height by one rise; flights meeting at an end
+  // have equal heights there, so they stay separate.
+  const near = (a: AABB, b: AABB) => {
+    const dy = Math.abs(a.maxY - b.maxY);
+    return (
+      a.minX <= b.maxX + 0.05 && b.minX <= a.maxX + 0.05 && a.minZ <= b.maxZ + 0.05 && b.minZ <= a.maxZ + 0.05 &&
+      Math.abs(a.minY - b.minY) < 0.01 && dy > 0.01 && dy <= 0.5
+    );
+  };
+  const seen = new Set<AABB>();
+  for (const first of steps) {
+    if (seen.has(first)) continue;
+    const group = [first];
+    seen.add(first);
+    for (let i = 0; i < group.length; i++) {
+      for (const o of steps) if (!seen.has(o) && near(group[i], o)) (seen.add(o), group.push(o));
+    }
+    if (group.length < 2) {
+      out.push({ ...first, stair: true });
+      continue;
+    }
+    group.sort((a, b) => a.maxY - b.maxY);
+    const lowStep = group[0];
+    const highStep = group[group.length - 1];
+    const dx = (highStep.minX + highStep.maxX - lowStep.minX - lowStep.maxX) / 2;
+    const dz = (highStep.minZ + highStep.maxZ - lowStep.minZ - lowStep.maxZ) / 2;
+    const alongX = Math.abs(dx) >= Math.abs(dz);
+    const lowTop = lowStep.maxY;
+    const highTop = highStep.maxY;
+    const rise = (highTop - lowTop) / (group.length - 1);
+    out.push({
+      minX: Math.min(...group.map((g) => g.minX)),
+      maxX: Math.max(...group.map((g) => g.maxX)),
+      minZ: Math.min(...group.map((g) => g.minZ)),
+      maxZ: Math.max(...group.map((g) => g.maxZ)),
+      minY: lowStep.minY,
+      maxY: highTop,
+      stair: true,
+      // Passes through the middle of each tread: half a rise below the first top, half above the last.
+      ramp: { alongX, lowAtMin: (alongX ? dx : dz) > 0, yLow: lowTop - rise / 2, yRaw: highTop + rise / 2 },
+    });
+  }
+  boxes.length = from;
+  boxes.push(...out);
+}
+
+/** Walkable top of a collider at (x, z). Flat boxes return `maxY`; a stair ramp slopes along its run. */
+export function boxTopAt(box: AABB, x: number, z: number): number {
+  const r = box.ramp;
+  if (!r) return box.maxY;
+  const lo = r.alongX ? box.minX : box.minZ;
+  const hi = r.alongX ? box.maxX : box.maxZ;
+  const p = r.alongX ? x : z;
+  let t = hi > lo ? (p - lo) / (hi - lo) : 0;
+  t = Math.max(0, Math.min(1, t));
+  if (!r.lowAtMin) t = 1 - t;
+  return Math.min(box.maxY, r.yLow + (r.yRaw - r.yLow) * t);
+}
+
+/** Walkable surface height at (x, z) for feet at feetY: ground, or the highest collider top within a step-up. */
+export function supportHeightAt(
+  boxes: AABB[],
+  groundHeight: (x: number, z: number) => number,
+  x: number,
+  z: number,
+  feetY: number,
+  stepHeight: number,
+): number {
+  let best = groundHeight(x, z);
+  const R = 0.28;
+  for (const box of collidersNear(boxes, x - R, x + R, z - R, z + R)) {
+    // Stair slices are sampled at the walker's centre so the ramp neither leads nor lags the feet.
+    const r = box.stair ? 0.03 : R;
+    if (x < box.minX - r || x > box.maxX + r || z < box.minZ - r || z > box.maxZ + r) continue;
+    const top = box.ramp ? boxTopAt(box, x, z) : box.maxY;
+    if (top <= feetY + stepHeight && top >= best - 0.01) best = top;
+  }
+  return best;
+}
+
 export function indexColliders(boxes: AABB[]): void {
   grid = new ColliderGrid(boxes);
 }
@@ -119,6 +208,14 @@ export function rayAabb(
     tmax = Math.min(tmax, t2);
     if (tmin > tmax) return null;
   }
+  if (box.ramp) {
+    // A ramp is a wedge, not its bounding box: march the overlap and hit only where the ray is under the slope.
+    for (let t = tmin; t <= tmax + 1e-6; t += 0.15) {
+      const tt = Math.min(t, tmax);
+      if (oy + dy * tt <= boxTopAt(box, ox + dx * tt, oz + dz * tt)) return tt;
+    }
+    return null;
+  }
   return tmin;
 }
 
@@ -133,9 +230,10 @@ function circleOverlaps(
   const limit = Math.max(0.05, radius - 0.012);
   const nearby = fillNear(colliders, px - radius - 0.2, px + radius + 0.2, pz - radius - 0.2, pz + radius + 0.2, nearScratch);
   for (const box of nearby) {
-    if (y + height <= box.minY + 0.04 || y >= box.maxY - 0.48) continue;
     const nearestX = Math.max(box.minX, Math.min(px, box.maxX));
     const nearestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
+    const top = box.ramp ? boxTopAt(box, nearestX, nearestZ) : box.maxY;
+    if (y + height <= box.minY + 0.04 || y >= top - (box.stair ? 0.56 : 0.48)) continue;
     const dx = px - nearestX;
     const dz = pz - nearestZ;
     if (dx * dx + dz * dz < limit * limit) return true;
@@ -156,9 +254,10 @@ export function resolveCircle(
   for (let iter = 0; iter < 4; iter++) {
     const nearby = fillNear(colliders, px - radius - 0.4, px + radius + 0.4, pz - radius - 0.4, pz + radius + 0.4, alongScratch);
     for (const box of nearby) {
-      if (y + height <= box.minY + 0.04 || y >= box.maxY - 0.48) continue;
       const nearestX = Math.max(box.minX, Math.min(px, box.maxX));
       const nearestZ = Math.max(box.minZ, Math.min(pz, box.maxZ));
+      const top = box.ramp ? boxTopAt(box, nearestX, nearestZ) : box.maxY;
+      if (y + height <= box.minY + 0.04 || y >= top - (box.stair ? 0.56 : 0.48)) continue;
       let dx = px - nearestX;
       let dz = pz - nearestZ;
       const distSq = dx * dx + dz * dz;

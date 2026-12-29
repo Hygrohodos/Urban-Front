@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { MeshBatch } from "../batch";
 import { texturedPlane } from "../textures";
 import type { BuildingShell, DoorDef } from "../buildings";
+import { tagStairs } from "../collision";
 import { addForts, type StationAnchor } from "../forts";
 import { addBox, lambert, waypointOpen, type ChuteStation, type CityMap, type CraneRoute, type DropPoint, type RoadRect, type ZipDef, type ZipStation } from "../map";
 import { addVehicle, pushBox, type VehicleAnchor } from "../street";
@@ -117,6 +118,7 @@ export function buildDocks(): CityMap {
   }
   // Three stairs from the quay up to the deck.
   const STEPS = 10;
+  const stairFrom = colliders.length;
   for (const sx of [-20, 0, 20]) {
     for (let i = 0; i < STEPS; i++) {
       const h = (i + 1) * (SHIP_Y / STEPS);
@@ -126,6 +128,7 @@ export function buildDocks(): CityMap {
     batch.box(sx - 1.7, 1.2, HULL_Z + 2, 0.12, 2.4, 4.2, 0xe0c030);
     batch.box(sx + 1.7, 1.2, HULL_Z + 2, 0.12, 2.4, 4.2, 0xe0c030);
   }
+  tagStairs(colliders, stairFrom);
 
   // --- Cranes (center): solid machinery core, big deck, boom over the ship, ladders up from the quay ----------
   const bases = DOCK_BASES.map((b) => ({ ...b }));

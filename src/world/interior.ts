@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { MeshBatch } from "../batch";
+import { tagStairs } from "../collision";
 import { emitBand, makeDoor, type DoorDef, type Opening } from "../buildings";
 import type { AABB, Waypoint } from "../types";
 import { env } from "./env";
@@ -153,6 +154,7 @@ export function addInteriorStrip(
   batch.box((xWest + xEast) / 2, 0.02, (z0 + z1) / 2, depth - WALL * 2, 0.04, z1 - z0 - WALL * 2, 0x8d8174);
 
   // Interior stairs: each flight climbs along the hallway to the second floor.
+  const stairFrom = colliders.length;
   for (const s of stairs) {
     for (let i = 0; i < steps; i++) {
       const h = (i + 1) * rise;
@@ -161,6 +163,8 @@ export function addInteriorStrip(
       batch.box((stairX0 + stairX1) / 2, h - 0.015, za + RUN / 2, 1.2, 0.03, RUN, 0xcbb79a);
     }
   }
+
+  tagStairs(colliders, stairFrom);
 
   // Street doors (ground floor, east face).
   for (const dz of doorZs) {

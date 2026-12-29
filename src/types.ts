@@ -7,7 +7,8 @@ export type WeaponId =
   | "lmg"
   | "sniper"
   | "rocket"
-  | "sidearm";
+  | "sidearm"
+  | "minigun";
 
 export type PickupKind = "shotgun" | "rocket" | "lmg" | "sniper" | "shield" | "medkit" | "grenade";
 export type UpgradeId = "health" | "shield" | "speed" | "capture" | "spawn" | "coins";
@@ -56,6 +57,13 @@ export interface AABB {
   maxZ: number;
   minY: number;
   maxY: number;
+  /** Part of a walkable staircase: never a mantle/CLIMB target. */
+  stair?: boolean;
+  /**
+   * A whole staircase flight as one sloped collider. The walkable top rises along the run axis from the
+   * low end (`yLow`) toward `yRaw`, capped at `maxY`, passing through the middle of each visible step.
+   */
+  ramp?: { alongX: boolean; lowAtMin: boolean; yLow: number; yRaw: number };
 }
 
 export interface BaseDef {

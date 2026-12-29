@@ -19,7 +19,7 @@ interface Travel {
 }
 
 /** Zipline ride speed (m/s) and ladder climb speed used by AI and the player. */
-export const ZIP_SPEED = 11;
+export const ZIP_SPEED = 5.5; // halved from 11 (double the ride time); Shipping Docks is the only map with ziplines
 export const LADDER_SPEED = 3.4;
 /** Steady descent speed under a canopy, and the glide speeds. */
 export const CHUTE_FALL = 3.3;

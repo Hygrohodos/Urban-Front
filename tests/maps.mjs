@@ -9,6 +9,7 @@ const check = (ok, msg) => {
 
 try {
   const { buildMap } = await server.ssrLoadModule("/src/maps/index.ts");
+  const { boxTopAt } = await server.ssrLoadModule("/src/collision.ts");
   const THREE = await server.ssrLoadModule("three");
   const { AiTraversal, glideSpeed, CHUTE_GLIDE_MIN, CHUTE_GLIDE_MAX } = await server.ssrLoadModule("/src/systems/traversal.ts");
 
@@ -146,7 +147,7 @@ try {
       check(city.ladders.length >= 4, "bridges: bank roof ladders");
       check(!night.lamps.every((l) => l.y < 0) && night.lamps.length >= 30, `bridges: night lights (${night.lamps.length})`);
       // The canal stairs are open from the floor to the bank (nothing blocks the middle of either flight's ends).
-      for (const z of [-12.2, 12.2]) check(!city.colliders.some((c) => inBox(0, z, c, 0.1) && c.minY < -2.8 && c.maxY > -2.5), `bridges: canal stair foot blocked at z=${z}`);
+      for (const z of [-12.2, 12.2]) check(!city.colliders.some((c) => inBox(0, z, c, 0.1) && c.minY < -2.8 && boxTopAt(c, 0, z) > -2.5), `bridges: canal stair foot blocked at z=${z}`);
       for (const z of [-18.4, 18.4]) check(!city.colliders.some((c) => inBox(0, z, c, 0.1) && c.minY < 0.3 && c.maxY > 1.2), `bridges: canal stair head blocked at z=${z}`);
     }
     if (id === "railyard") {

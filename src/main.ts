@@ -4,6 +4,8 @@ import { loadSave, writeSave } from "./save";
 import { isMapId, MAPS } from "./maps";
 import type { MapId } from "./map";
 import type { Difficulty, SaveData, UpgradeId, WeaponId } from "./types";
+import { QUALITIES, loadHeadBob, loadQuality, saveHeadBob, saveQuality } from "./settings";
+import { matchCoinCap } from "./coins";
 import "./style.css";
 
 const canvas = document.getElementById("view") as HTMLCanvasElement;
@@ -158,6 +160,8 @@ function refreshSettings(): void {
   refreshSens();
   document.getElementById("btn-set-auto")!.textContent = autoFireOn() ? "ON" : "OFF";
   document.getElementById("btn-set-mute")!.textContent = save.muted ? "OFF" : "ON";
+  document.getElementById("btn-set-bob")!.textContent = loadHeadBob() ? "ON" : "OFF";
+  document.getElementById("btn-set-quality")!.textContent = loadQuality().toUpperCase();
 }
 
 function refreshPause(): void {
@@ -360,7 +364,7 @@ function onMatchEnd(stats: MatchStats, next: SaveData): void {
     <div><span>Coins: base captures</span><strong>${stats.coinBreakdown.captures}</strong></div>
     <div><span>Coins: ${stats.won ? "victory" : "match result"}</span><strong>${stats.coinBreakdown.result}</strong></div>
     <div><span>Coins: early victory time bonus</span><strong>${stats.coinBreakdown.timeBonus}</strong></div>
-    <div><span>Coins earned (max 50)</span><strong>${stats.coins}</strong></div>
+    <div><span>Coins earned (your cap: ${matchCoinCap(save.upgrades.coins)})</span><strong>${stats.coins}</strong></div>
     <div><span>Coin balance</span><strong>${save.coins}</strong></div>`
   }`;
 }
@@ -489,6 +493,15 @@ document.getElementById("btn-set-auto")!.addEventListener("click", () => {
 });
 document.getElementById("btn-set-mute")!.addEventListener("click", () => {
   setMuted(!save.muted);
+  refreshSettings();
+});
+document.getElementById("btn-set-bob")!.addEventListener("click", () => {
+  saveHeadBob(!loadHeadBob());
+  refreshSettings();
+});
+document.getElementById("btn-set-quality")!.addEventListener("click", () => {
+  const i = QUALITIES.indexOf(loadQuality());
+  saveQuality(QUALITIES[(i + 1) % QUALITIES.length]);
   refreshSettings();
 });
 document.getElementById("btn-help")!.addEventListener("click", () => {

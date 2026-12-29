@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { MeshBatch } from "./batch";
+import { tagStairs } from "./collision";
 import type { AABB } from "./types";
 import { env } from "./world/env";
 
@@ -284,6 +285,7 @@ export function addLargeBuilding(
     stairZ1 = stairZ0 + steps * tread;
   }
 
+  const stairFrom = colliders.length;
   for (let i = 0; i < steps; i++) {
     const top = (i + 1) * rise;
     if (doorsOnX) {
@@ -298,6 +300,8 @@ export function addLargeBuilding(
       addVisual(batch, stairX0, stairX1, top - 0.03, top, za, zb, 0xcbb79a);
     }
   }
+
+  tagStairs(colliders, stairFrom);
 
   const holeX0 = stairX0 - 0.04;
   const holeX1 = Math.min(x1 - WALL - 0.15, stairX1 + 0.08);

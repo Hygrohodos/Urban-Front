@@ -6,7 +6,7 @@ import * as THREE from "three";
  * vertex/material colour, so each map keeps its existing palette and just gains grime and detail.
  * In headless (node) runs there is no `document`, so every lookup returns null and materials stay flat.
  */
-export type TexKind = "asphalt" | "concrete" | "brick" | "panel" | "corrugated" | "steel" | "sandbag" | "wood";
+export type TexKind = "asphalt" | "concrete" | "brick" | "panel" | "corrugated" | "steel" | "sandbag" | "wood" | "grass" | "dirt" | "rust";
 
 /** World metres covered by one texture tile. */
 export const TEX_TILE: Record<TexKind, number> = {
@@ -18,6 +18,9 @@ export const TEX_TILE: Record<TexKind, number> = {
   steel: 3,
   sandbag: 1.6,
   wood: 1.6,
+  grass: 5,
+  dirt: 5,
+  rust: 2.4,
 };
 
 const SIZE: Record<TexKind, number> = {
@@ -29,9 +32,23 @@ const SIZE: Record<TexKind, number> = {
   steel: 128,
   sandbag: 128,
   wood: 128,
+  grass: 256,
+  dirt: 256,
+  rust: 128,
 };
 
 const cache = new Map<TexKind, THREE.CanvasTexture | null>();
+const canvases = new Map<TexKind, HTMLCanvasElement>();
+const pbrCache = new Map<TexKind, { normal: THREE.CanvasTexture; rough: THREE.CanvasTexture } | null>();
+
+/** When true, batched boxes and ground planes use MeshStandardMaterial with generated normal/roughness maps. */
+let pbrOn = false;
+export function setPbr(on: boolean): void {
+  pbrOn = on;
+}
+export function pbrEnabled(): boolean {
+  return pbrOn && typeof document !== "undefined";
+}
 
 function rng(seed: number): () => number {
   let s = seed >>> 0 || 1;
@@ -87,6 +104,63 @@ function paintTexture(kind: TexKind, c: Ctx, s: number): void {
         }
         c.stroke();
       }
+      break;
+    }
+    case "grass": {
+      c.fillStyle = "#b9c6a4";
+      c.fillRect(0, 0, s, s);
+      speckle(c, 3600, s, r, 0.4, 0.3);
+      for (let i = 0; i < 900; i++) {
+        c.strokeStyle = `rgba(${r() < 0.5 ? "40,70,24" : "190,210,150"},${0.1 + r() * 0.18})`;
+        c.lineWidth = 1;
+        const x = r() * s;
+        const y = r() * s;
+        c.beginPath();
+        c.moveTo(x, y);
+        c.lineTo(x + (r() - 0.5) * 4, y - 3 - r() * 5);
+        c.stroke();
+      }
+      grime(c, s, r, 8, 0.1);
+      break;
+    }
+    case "dirt": {
+      c.fillStyle = "#c2b49c";
+      c.fillRect(0, 0, s, s);
+      speckle(c, 4200, s, r, 0.5, 0.4);
+      for (let i = 0; i < 260; i++) {
+        const g = 90 + r() * 110;
+        c.fillStyle = `rgba(${g},${g * 0.95},${g * 0.85},${0.25 + r() * 0.3})`;
+        c.beginPath();
+        c.arc(r() * s, r() * s, 0.8 + r() * 1.8, 0, Math.PI * 2);
+        c.fill();
+      }
+      grime(c, s, r, 9, 0.14);
+      break;
+    }
+    case "rust": {
+      c.fillStyle = "#c7b8a8";
+      c.fillRect(0, 0, s, s);
+      for (let x = 0; x < s; x += s / 16) {
+        c.fillStyle = "rgba(0,0,0,0.16)";
+        c.fillRect(x, 0, 2, s);
+        c.fillStyle = "rgba(255,255,255,0.1)";
+        c.fillRect(x + 3, 0, 2, s);
+      }
+      for (let i = 0; i < 28; i++) {
+        const x = r() * s;
+        const y = r() * s;
+        const rad = 4 + r() * 16;
+        const g = c.createRadialGradient(x, y, 0, x, y, rad);
+        g.addColorStop(0, "rgba(140,64,22,0.55)");
+        g.addColorStop(1, "rgba(140,64,22,0)");
+        c.fillStyle = g;
+        c.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+      }
+      for (let i = 0; i < 14; i++) {
+        c.fillStyle = `rgba(90,40,14,${0.2 + r() * 0.25})`;
+        c.fillRect(r() * s, r() * s, 1 + r() * 2, 6 + r() * 26);
+      }
+      speckle(c, 900, s, r, 0.4, 0.2);
       break;
     }
     case "concrete": {
@@ -248,6 +322,7 @@ export function getTexture(kind: TexKind): THREE.CanvasTexture | null {
     return null;
   }
   paintTexture(kind, ctx, size);
+  canvases.set(kind, canvas);
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -255,6 +330,95 @@ export function getTexture(kind: TexKind): THREE.CanvasTexture | null {
   tex.anisotropy = 2;
   cache.set(kind, tex);
   return tex;
+}
+
+const ROUGH_BASE: Record<TexKind, number> = {
+  asphalt: 0.95,
+  concrete: 0.9,
+  brick: 0.88,
+  panel: 0.8,
+  corrugated: 0.55,
+  steel: 0.5,
+  sandbag: 1,
+  wood: 0.82,
+  grass: 1,
+  dirt: 0.97,
+  rust: 0.7,
+};
+
+/** Normal + roughness maps derived from the colour canvas (luminance as height), cached per kind. */
+export function getPbrMaps(kind: TexKind): { normal: THREE.CanvasTexture; rough: THREE.CanvasTexture } | null {
+  if (pbrCache.has(kind)) return pbrCache.get(kind) ?? null;
+  getTexture(kind);
+  const src = canvases.get(kind);
+  const sctx = src?.getContext("2d");
+  if (!src || !sctx) {
+    pbrCache.set(kind, null);
+    return null;
+  }
+  const n = src.width;
+  const data = sctx.getImageData(0, 0, n, n).data;
+  const h = new Float32Array(n * n);
+  for (let i = 0; i < n * n; i++) h[i] = (data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11) / 255;
+  const nc = document.createElement("canvas");
+  nc.width = nc.height = n;
+  const rc = document.createElement("canvas");
+  rc.width = rc.height = n;
+  const nctx = nc.getContext("2d")!;
+  const rctx = rc.getContext("2d")!;
+  const nimg = nctx.createImageData(n, n);
+  const rimg = rctx.createImageData(n, n);
+  const at = (x: number, y: number) => h[((y + n) % n) * n + ((x + n) % n)];
+  const strength = 2.6;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+      const len = Math.hypot(dx, dy, 1);
+      const i = (y * n + x) * 4;
+      nimg.data[i] = ((-dx / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 1] = ((dy / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 2] = ((1 / len) * 0.5 + 0.5) * 255;
+      nimg.data[i + 3] = 255;
+      // Grimier (darker) texels are rougher; lighter ones a touch smoother.
+      const r = Math.max(0.3, Math.min(1, ROUGH_BASE[kind] + (0.5 - at(x, y)) * 0.3));
+      rimg.data[i] = rimg.data[i + 1] = rimg.data[i + 2] = r * 255;
+      rimg.data[i + 3] = 255;
+    }
+  }
+  nctx.putImageData(nimg, 0, 0);
+  rctx.putImageData(rimg, 0, 0);
+  const make = (c: HTMLCanvasElement) => {
+    const t = new THREE.CanvasTexture(c);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+  };
+  const out = { normal: make(nc), rough: make(rc) };
+  pbrCache.set(kind, out);
+  return out;
+}
+
+/** Surface material for a texture kind: PBR when enabled, flat Lambert otherwise. */
+export function surfaceMaterial(kind: TexKind | null, color: number, emissive = 0, emissiveIntensity = 0): THREE.Material {
+  const map = kind ? getTexture(kind) : null;
+  if (pbrEnabled()) {
+    const maps = kind ? getPbrMaps(kind) : null;
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      map,
+      emissive,
+      emissiveIntensity,
+      roughness: kind ? 1 : 0.85,
+      metalness: kind === "steel" || kind === "corrugated" ? 0.35 : 0,
+    });
+    if (maps) {
+      mat.normalMap = maps.normal;
+      mat.normalScale.set(0.8, 0.8);
+      mat.roughnessMap = maps.rough;
+    }
+    return mat;
+  }
+  return new THREE.MeshLambertMaterial({ color, map, emissive, emissiveIntensity });
 }
 
 /** Scales the UVs of a box so one texture tile covers `TEX_TILE[kind]` world metres on every face. */
@@ -285,9 +449,9 @@ export function texturedPlane(w: number, d: number, color: number, kind: TexKind
   const t = TEX_TILE[kind];
   const uv = geo.attributes.uv;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * (w / t), uv.getY(i) * (d / t));
-  const map = getTexture(kind);
-  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, map: map ?? null }));
+  const mesh = new THREE.Mesh(geo, surfaceMaterial(kind, color));
   mesh.rotation.x = -Math.PI / 2;
+  mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -301,6 +465,10 @@ export function classifyBox(w: number, h: number, d: number, color: number, emis
   if (color === 0xb7a27a) return "sandbag";
   if (color === 0x6b5a3e) return "wood";
   const big = Math.max(w, d);
+  // Green slabs read as lawn, tan ones as bare dirt, rust-orange metal boxes as weathered paint.
+  if (h <= 0.3 && Math.min(w, d) >= 2.5 && g > r + 8 && g > b + 8) return "grass";
+  if (h <= 0.3 && Math.min(w, d) >= 2.5 && r > b + 24 && r > g && lum > 90) return "dirt";
+  if (h >= 1 && big < 3.5 && r > g + 28 && g >= b && r > 110) return "rust";
   // Flat slabs: dark ones read as tarmac, lighter ones as pavement.
   if (h <= 0.3 && Math.min(w, d) >= 2.5) return lum < 90 ? "asphalt" : "concrete";
   // Tall walls and building shells.

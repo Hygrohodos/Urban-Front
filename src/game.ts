@@ -1,6 +1,10 @@
 import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { GameAudio } from "./audio";
-import { collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, sweepSphere } from "./collision";
+import { boxTopAt, collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, supportHeightAt, sweepSphere } from "./collision";
 import { capturePhase, stepCapture } from "./capture";
 import { DIFFICULTY, DIFFICULTY_BASE, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
@@ -8,7 +12,25 @@ import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./m
 import { buildMap } from "./maps";
 import { AiTraversal, CHUTE_FALL, glideSpeed, makeCanopy, ZIP_SPEED } from "./systems/traversal";
 import { LampRig, timeOfDay } from "./world/lights";
+import { Fx } from "./fx";
+import { loadHeadBob, loadQuality, qualityParams, type QualityParams } from "./settings";
+import { setPbr } from "./textures";
+
+const SHADOW_EXTENT = 34;
+/** Slide length in seconds; starts at sprint speed and eases to crouch-walk speed. */
+const SLIDE_TIME = 0.55;
+/** Ground acceleration / deceleration rates (1/s) for the smoothed move input. Top speeds are unchanged. */
+const ACCEL_GROUND = 13;
+const DECEL_GROUND = 17;
+const ACCEL_AIR = 3.2;
+import { isLethalFall } from "./systems/fall";
 import {
+  ARTILLERY_BLAST_RADIUS,
+  ARTILLERY_RADIUS,
+  ARTILLERY_SECONDS,
+  ARTILLERY_SHELLS,
+  artilleryScatter,
+  type MortarShell,
   MORTAR_BLAST_DAMAGE,
   MORTAR_BLAST_RADIUS,
   MORTAR_RELOAD_AFTER_IMPACT,
@@ -26,8 +48,20 @@ import {
 } from "./mortar";
 import type { FortAnchor } from "./forts";
 import type { LadderDef } from "./types";
-import { animateSoldier, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
+import { animateSoldier, DEATH_FALL, makeFlag, makeGrenadeMesh, makeMedicStation, makePickupMesh, makePropaneTank, makeResupplyStation, makeSoldier, makeStreetCar, makeTurret, makeViewmodel, poseViewmodel, setViewmodelWeapon, TURRET_BARREL_Y } from "./models";
 import { coinMultiplier, writeSave } from "./save";
+import {
+  BOT_KILL_COIN_CAP,
+  COIN_BOT_KILL,
+  COIN_CAPTURE,
+  COIN_COMMANDER_KILL,
+  COIN_DEFEAT,
+  COIN_HOME_CAPTURE,
+  COIN_VICTORY,
+  earlyWinBonus,
+  matchCoinCap,
+  nonBonusCoinCap,
+} from "./coins";
 import type { Difficulty, DifficultyParams, Faction, SaveData, WeaponId } from "./types";
 
 export interface MatchStats {
@@ -40,12 +74,6 @@ export interface MatchStats {
   won: boolean;
 }
 
-/** Hard cap on coins earned in one match. */
-export const MATCH_COIN_CAP = 50;
-/** Bot kills stop paying after this many coins, so farming bots can't fill the cap alone. */
-const BOT_KILL_COIN_CAP = 10;
-/** Max early-victory bonus (scaled by the fraction of the 10-minute timer left). */
-const EARLY_WIN_BONUS_MAX = 12;
 const emptyStats = (): MatchStats => ({
   captures: 0,
   botKills: 0,
@@ -352,6 +380,9 @@ interface ReplayVisual {
   scaleY: number;
   gunPitch: number;
   flash: boolean;
+  gunVisible: boolean;
+  rigRotX: number;
+  rigPos: [number, number, number];
 }
 
 interface GrenadeState {
@@ -407,6 +438,7 @@ const GRAVITY = 24;
 const JUMP_HEIGHT = 0.5 * ONE_STORY_HEIGHT;
 const JUMP_SPEED = Math.sqrt(2 * GRAVITY * JUMP_HEIGHT);
 const MANTLE_MAX = 0.75 * ONE_STORY_HEIGHT;
+const AUTO_VAULT_MAX = 1.5;
 const STEP_HEIGHT = 0.48;
 const TURRET_RANGE = 25; // was 19 (+30%)
 const AUTOFIRE_KEY = "urban-front-autofire";
@@ -444,8 +476,12 @@ const SPAWN_PROTECT = 2.5;
 const SQUAD_RANGE = 25;
 const SQUAD_MAX = 4;
 const UAV_SECONDS = 15;
+const MINIGUN_SPINUP = 0.3;
 const STREAK_UAV = 3;
-const STREAK_DROP = 5;
+const STREAK_ARTILLERY = 12;
+/** Artillery shell flight time in seconds (fired from the player's HQ side). */
+const ARTILLERY_FLIGHT = 3;
+const STREAK_MINIGUN = 5;
 const FEED_SECONDS = 5;
 const FEED_MAX = 5;
 const ARC_SECONDS = 1.4;
@@ -462,6 +498,7 @@ function $(id: string): HTMLElement {
 export class Game {
   readonly audio = new GameAudio();
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(70, 1, 0.08, 220);
   private city: CityMap;
@@ -549,6 +586,29 @@ export class Game {
   private slot = 0;
   private nextId = 1;
   private time = 0;
+  // Graphics / feel (batch: movement + graphics quality).
+  private qp: QualityParams;
+  private fx: Fx;
+  private sun: THREE.DirectionalLight | null = null;
+  private headBob: boolean;
+  private bobPhase = 0;
+  private bobAmt = 0;
+  private landDip = 0;
+  private swayX = 0;
+  private swayY = 0;
+  private lastYaw = 0;
+  private lastPitch = 0;
+  private fovCur = 70;
+  private renderLast = 0;
+  /** Smoothed move input (acceleration / deceleration), in stick space. */
+  private mvx = 0;
+  private mvz = 0;
+  /** Slide: remaining time and world-space direction. */
+  private slideT = 0;
+  private lastMoveX = 0;
+  private lastMoveZ = 0;
+  private slideX = 0;
+  private slideZ = 0;
   private announceTimer = 0;
   private hitTimer = 0;
   private hurtTimer = 0;
@@ -622,13 +682,30 @@ export class Game {
   private squadPoint = { x: 0, z: 0 };
   private streak = 0;
   private uavReady = false;
-  private dropReady = false;
+  private minigunReady = false;
+  private artilleryReady = false;
+  private artilleryOpen = false;
+  private artilleryAim = { x: 0, z: 0 };
+  /** Active barrages (shell launch schedule) and shells in flight. Bots never get or use these. */
+  private barrages: Array<{ cx: number; cz: number; t: number; fired: number; ox: number; oz: number }> = [];
+  private artyShells: MortarShell[] = [];
+  /** Loadout weapons held aside while the streak minigun is equipped. */
+  private minigunSaved: { weapons: WeaponState[]; slot: number } | null = null;
+  private minigunSpinT = 0;
+  private minigunAngle = 0;
   private uavUntil = 0;
+  /** Recent enemy shots, shown as red pings on the mortar/artillery map for 3s. */
+  private firePings: Array<{ x: number; z: number; t: number }> = [];
   private mapId: MapId = "residential";
   private night = false;
   private difficulty: Difficulty = "normal";
   /** Red bases lost or neutralized recently: bots gather and retake them together until `until`. */
-  private rally = new Map<string, { since: number; until: number }>();
+  private rally = new Map<string, { since: number; until: number; loser: "blue" | "red" }>();
+  /** Team-level plan: role per bot (defend a base or attack in a squad), refreshed every couple of seconds. */
+  private roles = new Map<number, { role: "defend" | "attack"; base: string; squad: number }>();
+  /** How many friendly bots are currently engaging each enemy actor (focus fire). */
+  private focusCount = new Map<number, number>();
+  private nextPlan = 0;
   /** Per-bot side-lane waypoint chosen for a flanking push. */
   private flankGoal = new Map<number, { x: number; z: number; until: number }>();
   /** Per-actor shot gate for AI reaction time, and consecutive stuck counts. */
@@ -639,7 +716,10 @@ export class Game {
   private flashLife = 0;
   private aiTravel!: AiTraversal;
   private aiHops = new Map<number, number>();
-  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number }>();
+  private aiWalk = new Map<number, { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number; fetch?: boolean }>();
+  /** Parachutes are single use. AI actors that carry one, and those whose spawn kit was already decided. */
+  private aiChutes = new Set<number>();
+  private aiKitChecked = new Set<number>();
   private inTravelSteer = false;
   private ladderIntent = new Map<number, { baseId: string; t: number }>();
   /** Parachute state for the player. */
@@ -668,9 +748,21 @@ export class Game {
     this.botsEnabled = this.aiDuel || this.ai3v3 || this.aiMatch ? options.bots === true : options.bots !== false;
     this.simSpeed = Math.max(1, Math.min(8, options.simSpeed ?? (this.spectator() ? 4 : 1)));
     this.audio.setMuted(save.muted);
+    this.qp = qualityParams(loadQuality());
+    this.headBob = loadHeadBob();
+    setPbr(this.qp.pbr);
+    this.fx = new Fx(this.qp.fx);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.6));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.qp.pixelRatio));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    if (this.qp.toneMapping) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.3;
+    }
+    if (this.qp.shadows) {
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = this.qp.shadows >= 2048 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+    }
     this.mapId = options.map ?? "residential";
     this.night = options.night === true;
     this.difficulty = options.difficulty ?? "normal";
@@ -686,7 +778,26 @@ export class Game {
     this.scene.add(new THREE.HemisphereLight(tod.hemiSky, tod.hemiGround, tod.hemiIntensity));
     const sun = new THREE.DirectionalLight(tod.sun, tod.sunIntensity);
     sun.position.set(30, 50, -20);
-    this.scene.add(sun);
+    this.scene.add(sun, sun.target);
+    this.sun = sun;
+    if (this.qp.shadows) {
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(this.qp.shadows, this.qp.shadows);
+      const cam = sun.shadow.camera;
+      cam.left = cam.bottom = -SHADOW_EXTENT;
+      cam.right = cam.top = SHADOW_EXTENT;
+      cam.near = 5;
+      cam.far = 140;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.05;
+      this.city.group.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
+      });
+    }
+    this.scene.add(this.fx.group);
     if (this.night) {
       this.lampRig = new LampRig(this.scene, this.city.lamps);
       this.flashLight = new THREE.PointLight(0xffd9a0, 0, 26, 1.5);
@@ -695,6 +806,14 @@ export class Game {
     this.camera.add(this.viewmodel);
     this.scene.add(this.camera);
     this.viewmodel.visible = false;
+    // Bloom: High quality only. Half-res, high threshold so only lamps, windows and muzzle flashes glow.
+    if (this.qp.bloom) {
+      const size = new THREE.Vector2(window.innerWidth, window.innerHeight);
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.composer.addPass(new UnrealBloomPass(size.clone().multiplyScalar(0.5), this.night ? 0.55 : 0.28, 0.5, this.night ? 0.8 : 0.92));
+      this.composer.addPass(new OutputPass());
+    }
     this.resize();
   }
 
@@ -1253,6 +1372,11 @@ export class Game {
     this.mortars = [];
     this.mannedMortar = null;
     this.mortarOverlay.close();
+    for (const shell of this.artyShells) this.scene.remove(shell.mesh);
+    this.artyShells = [];
+    this.barrages = [];
+    this.artilleryOpen = false;
+    this.artilleryReady = false;
     this.bots = [];
     this.bases = [];
     this.pickups = [];
@@ -1261,6 +1385,10 @@ export class Game {
     this.actionHeld = false;
     this.rockets = [];
     this.tracers = [];
+    this.fx.clear();
+    this.mvx = this.mvz = 0;
+    this.slideT = 0;
+    this.landDip = 0;
     this.turrets = [];
     this.mannedTurret = null;
     this.cars = [];
@@ -1279,8 +1407,11 @@ export class Game {
     this.squadIds.clear();
     this.streak = 0;
     this.uavReady = false;
-    this.dropReady = false;
+    this.minigunReady = false;
+    this.minigunSaved = null;
+    this.minigunSpinT = 0;
     this.uavUntil = 0;
+    this.firePings = [];
     this.alertTimer = 0;
     this.baseWatch.clear();
     this.teamNadeReady = { blue: 0, red: 0 };
@@ -1317,6 +1448,10 @@ export class Game {
     this.replayShownBlasts.clear();
     this.nav.clear();
     this.rally.clear();
+    this.roles.clear();
+    this.focusCount.clear();
+    this.aiding.clear();
+    this.nextPlan = 0;
     this.flankGoal.clear();
     this.stuckSample.clear();
     this.progress.clear();
@@ -1345,6 +1480,8 @@ export class Game {
     this.aiTravel.clear();
     this.aiWalk.clear();
     this.aiHops.clear();
+    this.aiChutes.clear();
+    this.aiKitChecked.clear();
     this.sprinting = false;
     this.jumpPeak = 0;
     this.trackingJump = false;
@@ -1568,6 +1705,7 @@ export class Game {
 
   private spawnActor(kind: Actor["kind"], faction: "blue" | "red", x: number, z: number, hp: number, shield: number): Actor {
     const model = makeSoldier(faction, kind === "commander" || kind === "player");
+    if (this.qp.shadows) model.root.traverse((o) => ((o as THREE.Mesh).isMesh ? (o.castShadow = true) : 0));
     if (kind === "player") {
       model.root.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshLambertMaterial) {
@@ -1680,6 +1818,8 @@ export class Game {
 
   /** Vertical speed of AI actors that are falling (gravity settle). */
   private fallVy = new Map<number, number>();
+  /** Height at which each currently falling AI actor started its free fall. */
+  private fallFrom = new Map<number, number>();
 
   /**
    * Pick a walkable spawn spot around a base centre that is clear of colliders, turrets and other living actors,
@@ -1718,10 +1858,21 @@ export class Game {
       }
       const support = this.supportHeight(a.x, a.z, a.y);
       if (a.y > support + 0.03) {
+        if (!this.fallVy.has(a.id)) this.fallFrom.set(a.id, a.y);
         const vy = (this.fallVy.get(a.id) ?? 0) - GRAVITY * dt;
         this.fallVy.set(a.id, vy);
         a.y = Math.max(support, a.y + vy * dt);
-        if (a.y <= support) this.fallVy.delete(a.id);
+        if (a.y <= support) {
+          this.fallVy.delete(a.id);
+          const from = this.fallFrom.get(a.id) ?? a.y;
+          this.fallFrom.delete(a.id);
+          // Free fall of two stories or more is lethal (scripted traversals never reach this code).
+          if (isLethalFall(from, a.y)) {
+            a.model.root.position.y = a.y;
+            this.fallKill(a);
+            continue;
+          }
+        }
       } else {
         this.fallVy.delete(a.id);
         if (a.y < support && support - a.y <= STEP_HEIGHT + 0.02) a.y = support;
@@ -1752,6 +1903,7 @@ export class Game {
       if (e.code === "Digit1") this.slot = 0;
       if (e.code === "Digit2" && this.weapons[1]) this.slot = 1;
       if (e.code === "Digit3" && this.weapons[2]) this.slot = Math.min(2, this.weapons.length - 1);
+      if (this.hasMinigun()) this.slot = 0;
       if (e.code === "KeyC" && !e.repeat) this.toggleCrouch();
       if (e.code === "Space") {
         e.preventDefault();
@@ -1953,9 +2105,9 @@ export class Game {
     $("btn-action").addEventListener("pointerup", releaseAction);
     $("btn-action").addEventListener("pointercancel", releaseAction);
     $("btn-action").addEventListener("pointerleave", releaseAction);
-    this.mortarOverlay.onAim = (x, z) => this.aimMortar(x, z);
-    this.mortarOverlay.onFire = () => this.fireMortar();
-    this.mortarOverlay.onExit = () => this.exitMortar();
+    this.mortarOverlay.onAim = (x, z) => (this.artilleryOpen ? this.aimArtillery(x, z) : this.aimMortar(x, z));
+    this.mortarOverlay.onFire = () => (this.artilleryOpen ? this.fireArtillery() : this.fireMortar());
+    this.mortarOverlay.onExit = () => (this.artilleryOpen ? this.cancelArtillery() : this.exitMortar());
     const tap = (id: string, fn: () => void) => {
       $(id).addEventListener("pointerdown", (e) => {
         e.preventDefault();
@@ -2009,14 +2161,27 @@ export class Game {
   }
 
   toggleCrouch(): boolean {
-    if (!this.player?.alive || this.spectator() || this.mannedTurret) return this.crouch;
+    if (!this.player?.alive || this.spectator() || this.mannedTurret || this.hasMinigun()) return this.crouch;
+    // Crouching while sprinting on the ground starts a short slide into the crouch.
+    if (!this.crouch && this.sprinting && this.grounded && !this.chuteOpen && !this.ladder && !this.mantle) {
+      const mx = this.lastMoveX;
+      const mz = this.lastMoveZ;
+      const l = Math.hypot(mx, mz);
+      if (l > 0.001) {
+        this.slideT = SLIDE_TIME;
+        this.slideX = mx / l;
+        this.slideZ = mz / l;
+      }
+    }
     this.crouch = !this.crouch;
     this.refreshCrouchButton();
     return this.crouch;
   }
 
   private refreshCrouchButton(): void {
-    document.getElementById("btn-crouch")?.classList.toggle("on", this.crouch);
+    const btn = document.getElementById("btn-crouch");
+    btn?.classList.toggle("on", this.crouch);
+    btn?.classList.toggle("disabled", this.hasMinigun());
   }
 
   /** Zoomed FOV for the active weapon. Sniper gets the tightest scope. */
@@ -2170,6 +2335,8 @@ export class Game {
     this.camera.aspect = w / Math.max(1, h);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.composer?.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer?.setSize(w, h);
     this.touchMode = window.matchMedia("(pointer: coarse)").matches || w < 900;
     $("touch").classList.toggle("hidden", !this.touchMode || !this.running || !this.player.alive);
     $("desktop-hint").classList.toggle("hidden", this.touchMode || this.spectator());
@@ -2196,6 +2363,7 @@ export class Game {
         sprint: isPlayer && this.sprinting,
         aim: aimed ? 1 : 0.45,
         reloading: a.reload > 0,
+        spin: isPlayer ? this.minigunAngle : undefined,
         weapon: isPlayer ? this.currentWeapon().id : a.weapon,
         reloadFrac: a.reload > 0 ? 1 - a.reload / Math.max(0.2, WEAPONS[isPlayer ? this.currentWeapon().id : a.weapon].reload) : 0,
       });
@@ -2240,6 +2408,7 @@ export class Game {
       this.updateCommander(dt);
     }
     if (this.spectator()) this.sampleDuel();
+    if (this.time >= this.nextPlan) this.planTeams();
     for (const bot of this.bots) this.updateBot(bot, dt);
     this.settleActors(dt);
     this.updateBases(dt);
@@ -2271,6 +2440,17 @@ export class Game {
       this.playerRespawn -= dt;
       if (!this.spectator()) this.keepSpawnChoice();
       if (this.playerRespawn <= 0) this.respawnPlayer();
+      return;
+    }
+    if (this.artilleryOpen) {
+      // Targeting map is open: movement and weapons are locked, but there is no invulnerability or healing.
+      this.actionHeld = false;
+      this.jumpQueued = false;
+      this.player.yaw = this.yaw;
+      if (this.actionQueued) {
+        this.actionQueued = false;
+        this.cancelArtillery();
+      }
       return;
     }
     if (this.mannedMortar) {
@@ -2310,7 +2490,7 @@ export class Game {
       }
       this.pitch = Math.max(-1.15, Math.min(1.2, this.pitch));
     }
-    const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch;
+    const sprint = (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight") || this.sprintTouch) && !this.crouch && !this.hasMinigun();
     let ix = this.stick.x;
     let iz = this.stick.y;
     const keyed = this.keys.has("KeyA") || this.keys.has("KeyD") || this.keys.has("KeyW") || this.keys.has("KeyS");
@@ -2363,7 +2543,22 @@ export class Game {
     }
     const weapon = this.currentWeapon();
     const wantsFire = this.mouseDown || this.fireHeld || this.fireLeftHeld || this.autoFireTarget();
+    if (weapon.id === "minigun") {
+      // Barrels spin up while the trigger is held and wind down on release.
+      if (wantsFire) {
+        if (this.minigunSpinT <= 0) this.audio.minigunSpin(true);
+        this.minigunSpinT = Math.min(MINIGUN_SPINUP + 0.15, this.minigunSpinT + dt);
+      } else if (this.minigunSpinT > 0) {
+        if (this.minigunSpinT >= MINIGUN_SPINUP) this.audio.minigunSpin(false);
+        this.minigunSpinT = 0;
+      }
+      this.minigunAngle += (this.minigunSpinT / MINIGUN_SPINUP) * (wantsFire ? 28 : 0) * dt;
+    }
     if (wantsFire && this.player.reload <= 0) this.tryFire(this.player, weapon, true);
+    if (weapon.id === "minigun" && weapon.mag <= 0) {
+      this.announce("Minigun empty.");
+      this.endMinigun();
+    }
     this.tryPickup();
     if (this.actionQueued) {
       this.actionQueued = false;
@@ -2380,7 +2575,10 @@ export class Game {
     const def = typeof weapon === "string" ? WEAPONS[weapon] : WEAPONS[weapon.id];
     const state = typeof weapon === "string" ? null : weapon;
     if (actor.cooldown > 0 || actor.reload > 0) return;
+    // Minigun: the barrels must spin up (0.3s) before the first round leaves.
+    if (fromPlayer && def.id === "minigun" && this.minigunSpinT < MINIGUN_SPINUP) return;
     if (!fromPlayer && !this.shotIsClear(actor)) return;
+    if (fromPlayer) actor.weapon = def.id;
     const dp = fromPlayer ? DIFFICULTY_BASE : this.diffFor(actor);
     if (!fromPlayer && dp.reaction > 0) {
       // Reaction time: a pause before the first shot after the AI has not been shooting for a moment.
@@ -2411,6 +2609,7 @@ export class Game {
     else actor.mag -= 1;
     actor.shotsFired += 1;
     actor.protectUntil = 0; // firing ends spawn protection
+    this.pingShot(actor.faction, actor.x, actor.z);
     actor.model.flash.visible = true;
     actor.flash = 0.05;
     if (fromPlayer) this.viewFlash = 0.07;
@@ -2526,6 +2725,18 @@ export class Game {
         hitTurret = null;
       }
     }
+    // Ground hits: colliders only cover walls and props, so intersect the terrain for dust and a bullet pit.
+    let hitGround = false;
+    if (dir.y < -0.01 && !hitActor && !hitTurret && !hitCar && !hitTank) {
+      const gx = origin.x + dir.x * best;
+      const gz = origin.z + dir.z * best;
+      const gy = this.city.groundHeight(gx, gz);
+      const tg = (gy - origin.y) / dir.y;
+      if (tg > 0.05 && tg < best) {
+        best = tg;
+        hitGround = true;
+      }
+    }
     const end = origin.clone().add(dir.clone().multiplyScalar(best));
     let visualOrigin = origin;
     if (fromPlayer) {
@@ -2533,6 +2744,7 @@ export class Game {
       else if (!this.mannedTurret) visualOrigin = this.thirdPersonMuzzle();
     }
     this.addTracer(visualOrigin, end, actor.faction === "blue" ? 0x9fd0ff : 0xffb0a0);
+    if (best < range - 0.01) this.fx.impact(end, dir, hitGround ? "ground" : hitActor ? "flesh" : hitCar || hitTank || hitTurret ? "metal" : "wall");
     if (hitActor) {
       const headshot = fromPlayer && origin.y + dir.y * best > hitActor.y + (hitActor.crouch ? 1.0 : 1.32);
       const falloff = defFalloff(best, range) * (headshot ? HEADSHOT_MULT : 1);
@@ -2613,7 +2825,7 @@ export class Game {
       let boom = rocket.life <= 0 || rocket.y < this.city.groundHeight(rocket.x, rocket.z);
       if (!boom) {
         for (const box of collidersNear(this.city.colliders, rocket.x - 0.2, rocket.x + 0.2, rocket.z - 0.2, rocket.z + 0.2)) {
-          if (rocket.x > box.minX && rocket.x < box.maxX && rocket.z > box.minZ && rocket.z < box.maxZ && rocket.y > box.minY && rocket.y < box.maxY) {
+          if (rocket.x > box.minX && rocket.x < box.maxX && rocket.z > box.minZ && rocket.z < box.maxZ && rocket.y > box.minY && rocket.y < boxTopAt(box, rocket.x, rocket.z)) {
             boom = true;
             break;
           }
@@ -2707,7 +2919,11 @@ export class Game {
 
   private pushFeed(killer: Actor | null, victim: Actor, weapon: string, head: boolean): void {
     const who = killer && killer.id !== victim.id ? this.actorName(killer) : killer ? "Self" : "Blast";
-    const text = `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
+    // Fall deaths have no killer: "[Fall] Blue Bot".
+    const text =
+      weapon === "fall"
+        ? `[Fall] ${this.actorName(victim)}`
+        : `${who} [${this.feedWeapon(weapon)}${head ? " HS" : ""}] ${this.actorName(victim)}`;
     this.feed.push({ text, killer: killer ? killer.faction : "none", victim: victim.faction, born: this.time });
     if (this.feed.length > FEED_MAX) this.feed.shift();
   }
@@ -2726,41 +2942,153 @@ export class Game {
       this.uavReady = true;
       this.audio.streak();
       this.alertBanner(`${STREAK_UAV} STREAK — UAV READY (Q)`);
-    } else if (this.streak === STREAK_DROP) {
-      this.dropReady = true;
+    } else if (this.streak === STREAK_MINIGUN) {
+      this.minigunReady = true;
       this.audio.streak();
-      this.alertBanner(`${STREAK_DROP} STREAK — SUPPLY DROP READY (Q)`);
+      this.alertBanner(`${STREAK_MINIGUN} STREAK — MINIGUN READY (Q)`);
+    } else if (this.streak === STREAK_ARTILLERY) {
+      this.artilleryReady = true;
+      this.audio.streak();
+      this.alertBanner(`${STREAK_ARTILLERY} STREAK — ARTILLERY READY (Q)`);
     }
   }
 
   private loseStreak(): void {
     this.streak = 0;
     this.uavReady = false;
-    this.dropReady = false;
+    this.minigunReady = false;
+    this.artilleryReady = false;
     this.uavUntil = 0;
   }
 
+  // ---- Artillery Barrage streak (player only; bots never earn or use it) ----
+
+  private openArtillery(): void {
+    if (this.artilleryOpen) return;
+    this.closeChute();
+    this.artilleryOpen = true;
+    this.mouseDown = false;
+    this.fireHeld = false;
+    this.fireLeftHeld = false;
+    this.fireLeftId = -1;
+    $("btn-fire-left").classList.remove("held");
+    this.endJoy("stick");
+    if (!this.artilleryAim.x && !this.artilleryAim.z) this.artilleryAim = { x: this.player.x, z: this.player.z };
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.mortarOverlay.openArtillery(this.city.half);
+  }
+
+  /** Close the map and keep the streak unused. */
+  private cancelArtillery(): void {
+    if (!this.artilleryOpen) return;
+    this.artilleryOpen = false;
+    this.mortarOverlay.close();
+  }
+
+  private aimArtillery(x: number, z: number): void {
+    if (!this.artilleryOpen) return;
+    const lim = this.city.half - 1.2;
+    this.artilleryAim = { x: Math.max(-lim, Math.min(lim, x)), z: Math.max(-lim, Math.min(lim, z)) };
+  }
+
+  private fireArtillery(): void {
+    if (!this.artilleryOpen || !this.artilleryReady || !this.player.alive) return;
+    this.artilleryReady = false;
+    this.artilleryOpen = false;
+    this.mortarOverlay.close();
+    const hq = this.city.bases.find((b) => b.home === "blue");
+    this.barrages.push({ cx: this.artilleryAim.x, cz: this.artilleryAim.z, t: 0, fired: 0, ox: hq?.x ?? 0, oz: hq?.z ?? -54 });
+    this.alertBanner(`ARTILLERY INBOUND — ${ARTILLERY_SHELLS} SHELLS`);
+    this.log("artillery", `Barrage called on ${this.artilleryAim.x.toFixed(1)},${this.artilleryAim.z.toFixed(1)}.`);
+  }
+
+  private updateArtillery(dt: number): void {
+    const point = { x: 0, y: 0, z: 0 };
+    const spacing = ARTILLERY_SECONDS / ARTILLERY_SHELLS;
+    for (const b of this.barrages) {
+      b.t += dt;
+      while (b.fired < ARTILLERY_SHELLS && b.t >= b.fired * spacing) {
+        b.fired += 1;
+        const target = artilleryScatter(b.cx, b.cz, ARTILLERY_RADIUS, Math.random(), Math.random());
+        const lim = this.city.half - 1.2;
+        const tx = Math.max(-lim, Math.min(lim, target.x));
+        const tz = Math.max(-lim, Math.min(lim, target.z));
+        const mesh = makeGrenadeMesh();
+        mesh.position.set(b.ox, 1.4, b.oz);
+        this.scene.add(mesh);
+        const dist = Math.hypot(tx - b.ox, tz - b.oz);
+        this.artyShells.push({ mesh, sx: b.ox, sy: 1.4, sz: b.oz, tx, tz, t: 0, duration: ARTILLERY_FLIGHT, peak: shellPeak(dist) });
+        this.audio.gun("rocket");
+        this.incomingShell(tx, tz, ARTILLERY_FLIGHT);
+      }
+    }
+    this.barrages = this.barrages.filter((b) => b.fired < ARTILLERY_SHELLS);
+    this.artyShells = this.artyShells.filter((shell) => {
+      shell.t += dt;
+      shellPosition(shell, point);
+      shell.mesh.position.set(point.x, point.y, point.z);
+      shell.mesh.rotation.x += dt * 6;
+      shell.mesh.rotation.z += dt * 4;
+      if (shell.t < shell.duration) return true;
+      this.scene.remove(shell.mesh);
+      // Same shell and damage as the HQ mortars, with a wider blast. Friendly fire follows the mortar rules.
+      this.blastAt(shell.tx, 0.48, shell.tz, ARTILLERY_BLAST_RADIUS, MORTAR_BLAST_DAMAGE, true, "blue", "artillery", this.player?.id ?? 0);
+      return false;
+    });
+  }
+
   useStreak(): void {
-    if (!this.player?.alive || this.spectator()) return;
+    if (!this.player?.alive || this.spectator() || this.artilleryOpen) return;
     if (this.uavReady) {
       this.uavReady = false;
       this.uavUntil = this.time + UAV_SECONDS;
       this.audio.uavPing();
       this.alertBanner(`UAV SWEEP — ENEMIES REVEALED ${UAV_SECONDS}s`);
-    } else if (this.dropReady) {
-      this.dropReady = false;
-      const p = this.player;
-      p.maxShield = Math.max(p.maxShield, 60);
-      p.shield = p.maxShield;
-      p.hp = p.maxHp;
-      for (const w of this.weapons) {
-        w.mag = WEAPONS[w.id].mag;
-        w.reserve = WEAPONS[w.id].maxReserve;
+    } else if (this.minigunReady) {
+      if (this.mannedTurret || this.mannedMortar) {
+        this.announce("Leave the turret or mortar to use the Minigun.");
+        return;
       }
-      this.grenadeCount = NADE_CAP;
-      this.audio.pickup("shield");
-      this.alertBanner("SUPPLY DROP — SHIELD + AMMO BOOST");
+      this.minigunReady = false;
+      this.equipMinigun();
+    } else if (this.artilleryReady) {
+      if (this.mannedTurret || this.mannedMortar) {
+        this.announce("Leave the turret or mortar to call artillery.");
+        return;
+      }
+      this.openArtillery();
     }
+  }
+
+  private hasMinigun(): boolean {
+    return this.minigunSaved !== null;
+  }
+
+  /** Swap the player's weapons for a 300-round minigun belt; the Armory loadout is kept and restored afterwards. */
+  private equipMinigun(): void {
+    if (this.minigunSaved) return;
+    this.minigunSaved = { weapons: this.weapons, slot: this.slot };
+    this.weapons = [{ id: "minigun", mag: WEAPONS.minigun.mag, reserve: 0 }];
+    this.slot = 0;
+    this.player.reload = 0;
+    this.minigunSpinT = 0;
+    this.ads = false;
+    this.crouch = false;
+    this.player.crouch = false;
+    this.refreshCrouchButton();
+    this.audio.pickup("shield");
+    this.alertBanner("MINIGUN — 300 ROUNDS");
+  }
+
+  /** Remove the minigun and bring back the previous loadout weapons with their ammo as it was. */
+  private endMinigun(): void {
+    if (!this.minigunSaved) return;
+    if (this.minigunSpinT > 0.1) this.audio.minigunSpin(false);
+    this.weapons = this.minigunSaved.weapons;
+    this.slot = Math.min(this.minigunSaved.slot, this.weapons.length - 1);
+    this.minigunSaved = null;
+    this.minigunSpinT = 0;
+    this.refreshCrouchButton();
   }
 
   /** Issue (or release, when repeated) a squad order to friendly bots near the player. */
@@ -2901,7 +3229,29 @@ export class Game {
     const gap = this.sprinting ? 0.27 : this.crouch ? 0.6 : 0.42;
     if (this.stepClock >= gap) {
       this.stepClock = 0;
-      this.audio.footstep(this.sprinting, this.crouch);
+      this.audio.footstep(this.sprinting, this.crouch, this.surfaceAt());
+    }
+  }
+
+  /** Footstep surface from map and position: steel decks, dirt/grass off the roads, concrete otherwise. */
+  private surfaceAt(): "concrete" | "metal" | "dirt" {
+    const { x, y, z } = this.player;
+    switch (this.mapId) {
+      case "docks":
+        return y > 3 ? "metal" : "concrete";
+      case "railyard":
+        // Train-car roofs and signal towers are steel; the open yard is gravel.
+        if (y > 1.5) return "metal";
+        return Math.abs(z) < 44 && Math.abs(x) < 52 ? "dirt" : "concrete";
+      case "bridges":
+        return y > 1.5 || Math.abs(z) < 12 ? "concrete" : "dirt";
+      case "mainstreet":
+        return y > 3 ? "metal" : "concrete";
+      default: {
+        // Residential: grass on the block interiors, away from the 16-wide streets on the 32 grid.
+        const off = (v: number) => Math.abs(((v + 16) % 32 + 32) % 32 - 16);
+        return y < 1 && off(x) > 10.5 && off(z) > 10.5 ? "dirt" : "concrete";
+      }
     }
   }
 
@@ -2941,6 +3291,7 @@ export class Game {
     if (target.kind === "player") {
       this.closeChute();
       this.releaseSquad();
+      this.endMinigun();
       this.loseStreak();
       this.ads = false;
     } else if (fromPlayer || target.lastHitByPlayer) {
@@ -2950,6 +3301,8 @@ export class Game {
     target.alive = false;
     target.hp = 0;
     this.aiTravel.cancel(target.id);
+    this.aiChutes.delete(target.id);
+    this.aiKitChecked.delete(target.id);
     // The corpse stays up for the death fall; animateSoldiers hides it afterwards.
     if (target.turretId) this.vacateTurret(target);
     (target as Actor & { diedAt?: number }).diedAt = this.time;
@@ -2991,13 +3344,15 @@ export class Game {
       this.playerRespawn = PLAYER_RESPAWN;
       this.spawnChoice = this.defaultSpawnId("blue");
       this.spawnPickerKey = "";
-      this.beginKillCam();
-      this.announce("You were eliminated. Choose a friendly base.");
+      // Fall deaths have no killer, so the Kill Cam is skipped and the respawn screen comes straight up.
+      if (this.pendingBlow?.weapon === "fall") this.killCam = null;
+      else this.beginKillCam();
+      this.announce(this.pendingBlow?.weapon === "fall" ? "You fell to your death. Choose a friendly base." : "You were eliminated. Choose a friendly base.");
     } else if (target.kind === "commander") {
       this.commanderRespawn = COMMANDER_RESPAWN;
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.commanderKills += 1;
-        this.award(3, "Commander down", "kills");
+        this.award(COIN_COMMANDER_KILL, "Commander down", "kills");
       }
       this.announce("Enemy commander eliminated.");
     } else {
@@ -3008,9 +3363,23 @@ export class Game {
       if (fromPlayer || target.lastHitByPlayer) {
         this.stats.botKills += 1;
         // Bot kills pay 1 coin each, up to BOT_KILL_COIN_CAP in total.
-        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(1, "Eliminated", "kills");
+        if (this.stats.botKills <= BOT_KILL_COIN_CAP) this.award(COIN_BOT_KILL, "Eliminated", "kills");
       }
     }
+  }
+
+  /** Lethal landing after a free fall of two stories or more. No killer, no Kill Cam, ignores spawn protection. */
+  private fallKill(target: Actor): void {
+    if (!target.alive) return;
+    target.hp = 0;
+    target.shield = 0;
+    target.lastHitBy = 0;
+    target.lastHitFaction = null;
+    target.lastHitByPlayer = false;
+    this.pendingBlow = { weapon: "fall", damage: target.maxHp };
+    this.kill(target, false);
+    this.pendingBlow = null;
+    this.log("fall", `${this.actorName(target)} died from a fall near ${target.x.toFixed(1)},${target.z.toFixed(1)}.`);
   }
 
   private recordKill(target: Actor): void {
@@ -3526,8 +3895,10 @@ export class Game {
     let bestD = reach;
     for (const other of this.living()) {
       if (other.faction === actor.faction) continue;
-      const d = Math.hypot(other.x - actor.x, other.z - actor.z);
-      if (d >= bestD || d > WEAPONS[actor.weapon].range + 4) continue;
+      const raw = Math.hypot(other.x - actor.x, other.z - actor.z);
+      // Focus fire: targets already engaged by teammates look closer, so squads converge on one enemy.
+      const d = raw - (this.teamwork(actor) > 0 ? Math.min(6, (this.focusCount.get(other.id) ?? 0) * 2.5) : 0);
+      if (d >= bestD || raw > WEAPONS[actor.weapon].range + 4) continue;
       if (!this.hasLos(actor, other)) continue;
       bestD = d;
       best = other;
@@ -4026,7 +4397,11 @@ export class Game {
       this.flipStrafe(bot);
       let gx = bot.x;
       let gz = bot.z;
-      if (squad) {
+      const aid = !squad && this.teamwork(bot) > 0 ? this.aidBase(bot) : null;
+      if (aid) {
+        gx = aid.def.x;
+        gz = aid.def.z;
+      } else if (squad) {
         const g = this.squadGoal(bot, squad, enemy, enemyDist);
         gx = g.x;
         gz = g.z;
@@ -4092,8 +4467,52 @@ export class Game {
       bot.aimY = null;
       bot.aimZ = null;
     }
+    if (!fightEnemy && !turret && !bot.reload && this.teamwork(bot) > 0 && Math.sin(this.time * 2.3 + bot.id) > -0.2) {
+      // Overwatch half of an attack squad lays down suppressing fire on the objective.
+      const sup = this.suppressTarget(bot);
+      if (sup && !this.pathBlocked(bot.x, bot.z, sup.x, sup.z, bot.y + 0.95)) {
+        bot.yaw = Math.atan2(sup.x - bot.x, sup.z - bot.z);
+        bot.aimX = sup.x;
+        bot.aimY = bot.y + 1.0;
+        bot.aimZ = sup.z;
+        this.tryFire(bot, bot.weapon, false);
+        bot.aimX = null;
+        bot.aimY = null;
+        bot.aimZ = null;
+      }
+    }
+    this.aidHeal(bot, dt);
     this.tryAiGrenade(bot);
     this.botNadePickup(bot);
+  }
+
+  private aiding = new Set<number>();
+
+  /** Hurt bots (not in a fight) fall back to the nearest friendly base to use its Medic station. */
+  private aidBase(bot: Actor): BaseState | null {
+    const low = bot.hp < bot.maxHp * 0.35;
+    if (low) this.aiding.add(bot.id);
+    else if (bot.hp >= bot.maxHp * 0.8) this.aiding.delete(bot.id);
+    if (!this.aiding.has(bot.id)) return null;
+    if (this.time - bot.lastHurtAt < 1.2 && bot.combat) return null;
+    let best: BaseState | null = null;
+    let bestD = Infinity;
+    for (const base of this.friendlyBases(bot.faction)) {
+      const d = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+      if (d < bestD) {
+        bestD = d;
+        best = base;
+      }
+    }
+    return best;
+  }
+
+  /** Bots standing in a friendly base while recovering heal at the same rate as the player's Medic station. */
+  private aidHeal(bot: Actor, dt: number): void {
+    if (!this.aiding.has(bot.id) || this.teamwork(bot) <= 0) return;
+    if (this.time - bot.lastHurtAt < 1.5) return;
+    const base = this.bases.find((b) => b.owner === bot.faction && this.insideBaseZone(bot.x, bot.z, b, 0));
+    if (base) bot.hp = Math.min(bot.maxHp, bot.hp + HEAL_RATE * dt);
   }
 
   private nearestNadeCrate(actor: Actor, reach: number): PickupState | null {
@@ -4127,8 +4546,103 @@ export class Game {
 
   /** Teamwork strength for a Red AI actor (0 on Easy, in spectator modes and for Blue). */
   private teamwork(actor: Actor): number {
-    if (actor.faction !== "red" || this.spectator()) return 0;
-    return this.diffFor(actor).teamwork;
+    if (this.spectator()) return 0;
+    if (actor.faction === "red") return this.diffFor(actor).teamwork;
+    // Blue bots (not the player's own commander) coordinate at the same strength as Red; Easy stays off.
+    return actor.kind === "bot" ? DIFFICULTY[this.difficulty].teamwork : 0;
+  }
+
+  /** Reassigns attack / defend roles for each side and counts focus fire. Runs every ~2.5s. */
+  private planTeams(): void {
+    this.nextPlan = this.time + 2.5;
+    this.roles.clear();
+    this.focusCount.clear();
+    for (const f of ["blue", "red"] as const) {
+      const pool = this.bots.filter((b) => b.alive && b.faction === f && !b.turretId && !(f === "blue" && this.squadIds.has(b.id)));
+      if (!pool.length || this.teamwork(pool[0]) <= 0) continue;
+      for (const b of pool) {
+        if (b.combat && b.threatId) this.focusCount.set(b.threatId, (this.focusCount.get(b.threatId) ?? 0) + 1);
+      }
+      const free = new Set(pool);
+      const owned = this.bases.filter((b) => b.owner === f);
+      // Defence: threatened bases need a group, front-line bases a pair of guards; capped at ~half the force.
+      const needs = owned
+        .map((b) => {
+          const threatened = b.contested || this.baseHasEnemy(b, f);
+          const need = threatened ? 3 : this.frontLine(b) ? (b.def.home ? 1 : 2) : 0;
+          return { b, need, threatened };
+        })
+        .filter((n) => n.need > 0)
+        .sort((a, b) => Number(b.threatened) - Number(a.threatened));
+      let budget = Math.floor(pool.length / 2) + (needs.some((n) => n.threatened) ? 1 : 0);
+      for (const n of needs) {
+        const near = [...free].sort((a, b) => Math.hypot(a.x - n.b.def.x, a.z - n.b.def.z) - Math.hypot(b.x - n.b.def.x, b.z - n.b.def.z));
+        for (const bot of near.slice(0, Math.min(n.need, budget))) {
+          if (Math.hypot(bot.x - n.b.def.x, bot.z - n.b.def.z) > 90) continue;
+          this.roles.set(bot.id, { role: "defend", base: n.b.def.id, squad: -1 });
+          free.delete(bot);
+          budget -= 1;
+        }
+      }
+      // Offence: squads of three push the nearest enemy-held or neutral base; later squads take other targets.
+      const hq = this.bases.find((b) => b.def.home === (f === "blue" ? "red" : "blue"));
+      let targets = this.bases.filter((b) => b.owner !== f && !b.locked);
+      if (!targets.length && hq) targets = [hq];
+      if (!targets.length) continue;
+      const attackers = [...free].sort((a, b) => a.id - b.id);
+      attackers.forEach((bot, i) => {
+        const squad = Math.floor(i / 3);
+        const members = attackers.slice(squad * 3, squad * 3 + 3);
+        const cx = members.reduce((s, m) => s + m.x, 0) / members.length;
+        const cz = members.reduce((s, m) => s + m.z, 0) / members.length;
+        const ranked = [...targets].sort((a, b) => Math.hypot(a.def.x - cx, a.def.z - cz) - Math.hypot(b.def.x - cx, b.def.z - cz));
+        const pick = ranked[squad % ranked.length];
+        this.roles.set(bot.id, { role: "attack", base: pick.def.id, squad: squad + (f === "red" ? 100 : 0) });
+      });
+    }
+  }
+
+  /** Role-driven goal: guards hold cover posts; attack squads regroup, then advance under overwatch. */
+  private roleGoal(bot: Actor): { x: number; z: number } | null {
+    const role = this.roles.get(bot.id);
+    if (!role) return null;
+    const base = this.bases.find((b) => b.def.id === role.base);
+    if (!base) return null;
+    if (role.role === "defend") return this.holdPost(bot, base);
+    const mates = this.bots.filter((b) => b.alive && b !== bot && this.roles.get(b.id)?.squad === role.squad && this.roles.get(b.id)?.base === role.base);
+    const toBase = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+    if (mates.length) {
+      const cx = mates.reduce((s, m) => s + m.x, 0) / mates.length;
+      const cz = mates.reduce((s, m) => s + m.z, 0) / mates.length;
+      const ahead = Math.hypot(base.def.x - cx, base.def.z - cz) > toBase;
+      // Do not trickle in: if I am ahead of my squad, wait for them to catch up.
+      if (ahead && Math.hypot(cx - bot.x, cz - bot.z) > 18 && toBase > base.def.radius + 10) return { x: cx, z: cz };
+    }
+    // Bounding overwatch: half the squad (alternating every 5s) holds a stand-off point and covers the other half.
+    const phase = Math.floor(this.time / 5) % 2;
+    const overwatch = mates.length > 0 && bot.id % 2 === phase && toBase < 46;
+    if (overwatch) {
+      const dx = bot.x - base.def.x;
+      const dz = bot.z - base.def.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const stand = base.def.radius + 12;
+      if (len <= stand + 4) return { x: bot.x, z: bot.z };
+      return { x: base.def.x + (dx / len) * stand, z: base.def.z + (dz / len) * stand };
+    }
+    return this.flankWaypoint(bot, base, this.teamwork(bot)) ?? { x: base.def.x, z: base.def.z };
+  }
+
+  /** True while this bot is on overwatch and should lay down suppressing fire on its objective. */
+  private suppressTarget(bot: Actor): { x: number; z: number } | null {
+    const role = this.roles.get(bot.id);
+    if (!role || role.role !== "attack") return null;
+    const base = this.bases.find((b) => b.def.id === role.base);
+    if (!base || base.owner === bot.faction) return null;
+    const phase = Math.floor(this.time / 5) % 2;
+    if (bot.id % 2 !== phase) return null;
+    const d = Math.hypot(base.def.x - bot.x, base.def.z - bot.z);
+    if (d > WEAPONS[bot.weapon].range * 0.9 || d < base.def.radius + 4) return null;
+    return { x: base.def.x, z: base.def.z };
   }
 
   /** Nearest Red base that is under attack or was just lost, within reach of `actor`. */
@@ -4137,8 +4651,9 @@ export class Game {
     let bestD = reach;
     for (const base of this.bases) {
       const lost = this.rally.get(base.def.id);
-      const threatened = base.owner === "red" && (base.contested || this.baseHasEnemy(base, "red"));
-      const retake = Boolean(lost && lost.until > this.time && base.owner !== "red" && !base.locked);
+      const me = actor.faction;
+      const threatened = base.owner === me && (base.contested || this.baseHasEnemy(base, me));
+      const retake = Boolean(lost && lost.loser === me && lost.until > this.time && base.owner !== me && !base.locked);
       if (!threatened && !retake) continue;
       const d = Math.hypot(base.def.x - actor.x, base.def.z - actor.z);
       if (d < bestD) {
@@ -4157,7 +4672,7 @@ export class Game {
     const standoff = base.def.radius + 9;
     const stage = { x: base.def.x + (dx / len) * standoff, z: base.def.z + (dz / len) * standoff };
     if (len <= standoff + 3) return { x: base.def.x, z: base.def.z };
-    const mates = this.bots.filter((b) => b.alive && b.faction === "red" && !b.holding && Math.hypot(b.x - base.def.x, b.z - base.def.z) < 70);
+    const mates = this.bots.filter((b) => b.alive && b.faction === bot.faction && !b.holding && Math.hypot(b.x - base.def.x, b.z - base.def.z) < 70);
     const gathered = mates.filter((b) => Math.hypot(b.x - stage.x, b.z - stage.z) < 14).length;
     const need = Math.min(3, Math.max(1, Math.ceil(mates.length * 0.5)));
     const waited = this.time - (this.rally.get(base.def.id)?.since ?? this.time) > 10;
@@ -4230,6 +4745,8 @@ export class Game {
     if (rally) return this.rallyGoal(bot, rally);
     const escort = power >= 1 ? this.escortGoal(bot) : null;
     if (escort) return escort;
+    const planned = this.roleGoal(bot);
+    if (planned) return planned;
     if (objective) return this.flankWaypoint(bot, objective, power);
     return null;
   }
@@ -4638,8 +5155,8 @@ export class Game {
       const walk = this.chooseDeckExit(actor);
       if (walk) {
         // Back-dated so the deck-walk completes immediately and launches.
-        this.aiWalk.set(actor.id, { ...walk, t: this.time - 100 });
-        this.log("stuck", `${actor.label} stuck on a crane deck; forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit.`);
+        this.aiWalk.set(actor.id, { ...walk, t: walk.fetch ? this.time : this.time - 100 });
+        this.log("stuck", `${actor.label} stuck on a crane deck; ${walk.fetch ? "fetching a parachute" : `forcing a ${walk.kind === "zip" ? "zipline" : "parachute"} exit`}.`);
         return;
       }
     }
@@ -4890,6 +5407,12 @@ export class Game {
    */
   private driveTraversal(actor: Actor, dt: number): boolean {
     if (this.inTravelSteer || (!this.city.craneRoutes.length && !this.city.dropPoints.length)) return false;
+    // Spawn kit: actors that spawn on a crane deck carry one parachute; others must collect one at a station.
+    if (!this.aiKitChecked.has(actor.id)) {
+      this.aiKitChecked.add(actor.id);
+      if (actor.y > 6 && this.city.chuteStations.length) this.aiChutes.add(actor.id);
+    }
+    if (actor.y > 6 && !this.aiChutes.has(actor.id) && this.atChuteStation(actor)) this.aiChutes.add(actor.id);
     const pose = this.aiTravel.advance(actor.id, dt);
     if (pose) {
       actor.x = pose.x;
@@ -4917,7 +5440,15 @@ export class Game {
         if (!walk) return false;
         this.aiWalk.set(actor.id, walk);
       }
-      if (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6) {
+      if (walk.fetch) {
+        // Walking to a parachute station to pick up a new chute; re-plan the exit once it is in hand.
+        if (this.atChuteStation(actor)) this.aiChutes.add(actor.id);
+        if (this.aiChutes.has(actor.id) || this.time - walk.t > 8) {
+          this.aiWalk.delete(actor.id);
+          return false;
+        }
+      }
+      if (!walk.fetch && (Math.hypot(walk.x - actor.x, walk.z - actor.z) < 1.0 || this.time - walk.t > 6)) {
         this.launchFromDeck(actor, walk);
         return this.aiTravel.busy(actor.id);
       }
@@ -4945,7 +5476,11 @@ export class Game {
     return false;
   }
 
-  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number } | null {
+  private atChuteStation(actor: Actor): boolean {
+    return this.city.chuteStations.some((c) => Math.abs(c.y - actor.y) < 1.5 && Math.hypot(c.x - actor.x, c.z - actor.z) < 1.9);
+  }
+
+  private chooseDeckExit(actor: Actor): { x: number; z: number; t: number; kind: "zip" | "chute"; station?: ZipStation; dp?: number; fetch?: boolean } | null {
     const hops = this.aiHops.get(actor.id) ?? 0;
     const roll = (actor.id * 37 + Math.floor(this.time / 3)) % 100;
     let station: ZipStation | null = null;
@@ -4958,7 +5493,23 @@ export class Game {
         station = st;
       }
     }
-    if (station && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    const hasChute = this.aiChutes.has(actor.id);
+    // Without a parachute the only drop is lethal, so zip (any time) or go fetch a chute from a station on this deck.
+    if (station && hasChute && hops < 1 && roll < 45) return { x: station.x, z: station.z, t: this.time, kind: "zip", station };
+    if (!hasChute) {
+      let pick: { x: number; z: number } | null = null;
+      let pickD = 40;
+      for (const c of this.city.chuteStations) {
+        if (Math.abs(c.y - actor.y) > 1.5) continue;
+        const d = Math.hypot(c.x - actor.x, c.z - actor.z);
+        if (d < pickD) {
+          pickD = d;
+          pick = c;
+        }
+      }
+      if (pick) return { x: pick.x, z: pick.z, t: this.time, kind: "chute", fetch: true };
+      return station ? { x: station.x, z: station.z, t: this.time, kind: "zip", station } : null;
+    }
     let best = -1;
     let bestD = 40;
     this.city.dropPoints.forEach((dp, i) => {
@@ -4987,7 +5538,8 @@ export class Game {
       }
     }
     const dp = walk.dp !== undefined ? this.city.dropPoints[walk.dp] : null;
-    if (!dp) {
+    if (!dp || !this.aiChutes.has(actor.id)) {
+      // No drop point, or no parachute in hand: never jump (a two-story fall is lethal).
       this.aiWalk.delete(actor.id);
       return;
     }
@@ -5001,6 +5553,7 @@ export class Game {
     const jitterZ = ((actor.id * 29) % 7) - 3;
     const lx = pick.x + jitterX * 0.5;
     const lz = pick.z + jitterZ * 0.5;
+    this.aiChutes.delete(actor.id); // consumed as soon as it opens
     this.aiTravel.startChute(actor.id, { x: actor.x, y: actor.y, z: actor.z }, { x: lx, y: this.city.groundHeight(lx, lz), z: lz });
   }
 
@@ -5083,17 +5636,10 @@ export class Game {
   }
 
   private supportHeight(x: number, z: number, feetY: number): number {
-    let best = this.city.groundHeight(x, z);
-    const r = 0.28;
-    for (const box of collidersNear(this.city.colliders, x - r, x + r, z - r, z + r)) {
-      if (x < box.minX - r || x > box.maxX + r || z < box.minZ - r || z > box.maxZ + r) continue;
-      const top = box.maxY;
-      if (top <= feetY + STEP_HEIGHT && top >= best - 0.01) best = top;
-    }
-    return best;
+    return supportHeightAt(this.city.colliders, this.city.groundHeight, x, z, feetY, STEP_HEIGHT);
   }
 
-  private findMantle(): { x: number; y: number; z: number } | null {
+  private findMantle(maxRise = MANTLE_MAX): { x: number; y: number; z: number } | null {
     const fx = Math.sin(this.yaw);
     const fz = Math.cos(this.yaw);
     const px = this.player.x + fx * 0.85;
@@ -5101,8 +5647,9 @@ export class Game {
     let best: { x: number; y: number; z: number; top: number } | null = null;
     for (const box of collidersNear(this.city.colliders, px - 0.4, px + 0.4, pz - 0.4, pz + 0.4)) {
       if (px < box.minX - 0.15 || px > box.maxX + 0.15 || pz < box.minZ - 0.15 || pz > box.maxZ + 0.15) continue;
+      if (box.stair) continue; // staircases are walked, never climbed or vaulted
       const rise = box.maxY - this.player.y;
-      if (rise < 0.55 || rise > MANTLE_MAX + 0.02) continue;
+      if (rise < 0.55 || rise > maxRise + 0.02) continue;
       const standX = Math.max(box.minX + 0.35, Math.min(box.maxX - 0.35, px + fx * 0.35));
       const standZ = Math.max(box.minZ + 0.35, Math.min(box.maxZ - 0.35, pz + fz * 0.35));
       if (!best || box.maxY > best.top) best = { x: standX, y: box.maxY, z: standZ, top: box.maxY };
@@ -5202,6 +5749,7 @@ export class Game {
         this.player.z += Math.cos(this.yaw) * -0.4;
       } else {
         const climbInput = -iz;
+        this.peakY = this.player.y; // ladders are never a free fall
         this.player.x = this.ladder.x + this.ladder.nx * 0.28;
         this.player.z = this.ladder.z + this.ladder.nz * 0.28;
         this.player.y += climbInput * 3.4 * dt;
@@ -5237,8 +5785,13 @@ export class Game {
       return;
     }
 
-    const mantle = this.findMantle();
-    if ((climb || jump) && mantle && this.grounded) {
+    // Auto-vault: running straight into a low obstacle (low wall, sandbags, crate) vaults over it without JMP.
+    const autoVault =
+      this.grounded && !this.crouch && this.slideT <= 0 && !this.hasMinigun() && -iz > 0.6 && Math.hypot(this.mvx, this.mvz) > 1.2
+        ? this.findMantle(AUTO_VAULT_MAX)
+        : null;
+    const mantle = autoVault ?? ((climb || jump) && this.grounded ? this.findMantle() : null);
+    if (mantle && this.grounded) {
       this.mantle = {
         t: 0,
         x0: this.player.x,
@@ -5267,7 +5820,7 @@ export class Game {
       this.openChute();
     }
     if (this.chuteOpen && (jump || this.grounded)) this.closeChute();
-    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92);
+    let speed = this.player.speed * (sprint ? 1.55 : 1) * (this.crouch ? 0.55 : 1) * (this.grounded ? 1 : 0.92) * (this.hasMinigun() ? 0.6 : 1);
     if (this.chuteOpen) {
       speed = glideSpeed(-iz);
       ix *= 0.6;
@@ -5275,9 +5828,37 @@ export class Game {
     }
     const sin = Math.sin(this.yaw);
     const cos = Math.cos(this.yaw);
-    // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
-    const mx = (-ix * cos - iz * sin) * speed * dt;
-    const mz = (ix * sin - iz * cos) * speed * dt;
+    let mx: number;
+    let mz: number;
+    if (this.chuteOpen) {
+      mx = (-ix * cos - iz * sin) * speed * dt;
+      mz = (ix * sin - iz * cos) * speed * dt;
+      this.mvx = this.mvz = 0;
+    } else {
+      // Smooth acceleration / deceleration: ease the input vector instead of snapping velocity.
+      const want = Math.hypot(ix, iz);
+      const have = Math.hypot(this.mvx, this.mvz);
+      const rate = !this.grounded ? ACCEL_AIR : want > have ? ACCEL_GROUND : DECEL_GROUND;
+      const k = Math.min(1, rate * dt);
+      this.mvx += (ix - this.mvx) * k;
+      this.mvz += (iz - this.mvz) * k;
+      if (Math.hypot(this.mvx, this.mvz) < 0.01 && want < 0.01) this.mvx = this.mvz = 0;
+      // Camera-right is (-cos, sin) for forward (sin, cos); stick/keys +x must strafe right.
+      mx = (-this.mvx * cos - this.mvz * sin) * speed * dt;
+      mz = (this.mvx * sin - this.mvz * cos) * speed * dt;
+    }
+    if (this.slideT > 0 && this.grounded) {
+      // Slide: committed direction, fast at first and easing down to the crouch-walk speed.
+      this.slideT = Math.max(0, this.slideT - dt);
+      const f = this.slideT / SLIDE_TIME;
+      const base = this.player.speed * (0.55 + (1.55 - 0.55) * f * f);
+      mx = this.slideX * base * dt;
+      mz = this.slideZ * base * dt;
+    } else if (this.slideT > 0) {
+      this.slideT = 0;
+    }
+    this.lastMoveX = mx;
+    this.lastMoveZ = mz;
     this.moveActor(this.player, mx, mz);
 
     const steps = 4;
@@ -5301,10 +5882,20 @@ export class Game {
           this.vy = 0;
         }
       } else if (this.vy <= 0 && this.player.y <= support + 0.04) {
+        // Free fall of two stories or more kills, unless a parachute is open (zipline and ladder rides reset peakY).
+        const lethal = isLethalFall(this.peakY, support, this.chuteOpen);
+        const dropped = this.peakY - support;
+        if (dropped > 0.7 && !lethal) this.landDip = Math.min(0.26, 0.05 + dropped * 0.035);
         this.player.y = support;
         this.vy = 0;
         this.grounded = true;
         this.trackingJump = false;
+        if (lethal) {
+          this.closeChute();
+          this.place(this.player);
+          this.fallKill(this.player);
+          return;
+        }
       }
       if (this.trackingJump) this.jumpPeak = Math.max(this.jumpPeak, this.player.y - this.jumpStartY);
     }
@@ -5313,6 +5904,7 @@ export class Game {
       this.player.y = this.city.groundHeight(this.player.x, this.player.z);
       this.vy = 0;
       this.grounded = true;
+      this.peakY = this.player.y;
     }
     if (this.chuteOpen && this.grounded) this.closeChute();
     if (this.chuteOpen && this.chuteMesh) {
@@ -5342,6 +5934,7 @@ export class Game {
 
   private openChute(): void {
     this.chuteOpen = true;
+    this.chuteEquipped = false; // single use: consumed as soon as it opens; pick up a new one at a parachute station
     this.chuteMesh = makeCanopy(0xd8742a);
     this.scene.add(this.chuteMesh);
     this.audio.ui();
@@ -5482,8 +6075,8 @@ export class Game {
           ? 1 + this.save.upgrades.capture * 0.08
           : 0.92;
       const step = stepCapture(base, faction, dt, rate);
-      if (step && (step.neutralized || step.captured) && step.previous === "red") {
-        this.rally.set(base.def.id, { since: this.time, until: this.time + 50 });
+      if (step && (step.neutralized || step.captured) && (step.previous === "red" || step.previous === "blue")) {
+        this.rally.set(base.def.id, { since: this.time, until: this.time + 50, loser: step.previous });
       }
       if (step?.neutralized) {
         // Stage 1 done: enemy flag drops, base is unowned, enemy spawning stops (tickSpawn skips neutral).
@@ -5533,7 +6126,7 @@ export class Game {
         }
         if (faction === "blue") {
           this.stats.captures += 1;
-          this.award(base.def.home ? 6 : 3, "Base captured", "captures");
+          this.award(base.def.home ? COIN_HOME_CAPTURE : COIN_CAPTURE, "Base captured", "captures");
         }
         this.refreshLocks();
         this.resetBaseTurrets(base.def.id);
@@ -5672,6 +6265,10 @@ export class Game {
 
   private enterMortar(pit: MortarState): void {
     if (this.mannedMortar || !this.player.alive) return;
+    if (this.hasMinigun()) {
+      this.announce("Can't use a mortar with the Minigun.");
+      return;
+    }
     this.closeChute();
     this.mannedMortar = pit;
     this.ladder = null;
@@ -5691,6 +6288,7 @@ export class Game {
   }
 
   private exitMortar(): void {
+    if (this.artilleryOpen) this.cancelArtillery();
     if (!this.mannedMortar) return;
     this.mannedMortar = null;
     this.mortarOverlay.close();
@@ -5727,6 +6325,7 @@ export class Game {
     };
     pit.phase = "flight";
     pit.shots += 1;
+    this.pingShot(pit.faction, pit.x, pit.z);
     this.audio.gun("rocket");
     this.incomingShell(pit.aimX, pit.aimZ, pit.shell.duration);
     this.log("mortar", `${pit.id} fired at ${pit.aimX.toFixed(1)},${pit.aimZ.toFixed(1)} (${pit.shell.duration.toFixed(1)}s flight).`);
@@ -5759,6 +6358,12 @@ export class Game {
       }
       if (pit === this.mannedMortar && pit.phase === "ready") pit.tube.rotation.y = Math.atan2(pit.aimX - pit.x, pit.aimZ - pit.z);
     }
+    this.updateArtillery(dt);
+    if (this.artilleryOpen) {
+      const ov = this.overlayData();
+      this.mortarOverlay.draw(this.city, this.artilleryAim, null, ov.units, ov.bases, ov.facing);
+      return;
+    }
     const pit = this.mannedMortar;
     if (!pit) return;
     const dist = Math.hypot(pit.aimX - pit.x, pit.aimZ - pit.z);
@@ -5766,14 +6371,41 @@ export class Game {
     const eta = pit.shell ? Math.max(0, pit.shell.duration - pit.shell.t) : 0;
     this.mortarOverlay.setStatus(pit.phase, pit.reload, dist, flight, eta);
     const shellPos = pit.shell ? (shellPosition(pit.shell, point), { x: point.x, z: point.z }) : null;
+    const ov = this.overlayData();
+    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, ov.units, ov.bases, ov.facing);
+  }
+
+  private pingShot(faction: string, x: number, z: number): void {
+    if (faction === this.player?.faction) return;
+    this.firePings.push({ x, z, t: this.time });
+    if (this.firePings.length > 60) this.firePings.shift();
+  }
+
+  /** Units, bases and player arrow drawn on the full-screen targeting map. */
+  private overlayData(): {
+    units: OverlayUnit[];
+    bases: Array<{ x: number; z: number; color: string; name: string }>;
+    facing: { x: number; z: number; yaw: number } | null;
+  } {
     const units: OverlayUnit[] = [];
-    for (const bot of this.bots) if (bot.alive) units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    const uav = this.time < this.uavUntil;
+    const mine = this.player.faction;
+    for (const bot of this.bots) {
+      if (!bot.alive || (bot.faction !== mine && !uav)) continue;
+      units.push({ x: bot.x, z: bot.z, color: bot.faction === "blue" ? "#8cbcff" : "#ff9a9a", r: 3 });
+    }
     for (const unit of this.commanders()) {
-      if (unit.alive) units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+      if (!unit.alive || (unit.faction !== mine && !uav)) continue;
+      units.push({ x: unit.x, z: unit.z, color: unit === this.player ? "#ffffff" : unit.faction === "blue" ? "#9ec5ff" : "#ffd36a", r: 5 });
+    }
+    this.firePings = this.firePings.filter((p) => this.time - p.t < 3);
+    for (const p of this.firePings) {
+      const k = 1 - (this.time - p.t) / 3;
+      units.push({ x: p.x, z: p.z, color: `rgba(255,50,50,${(0.35 + 0.65 * k).toFixed(2)})`, r: 4 + 5 * (1 - k) });
     }
     const bases = this.bases.map((b) => ({ x: b.def.x, z: b.def.z, color: b.owner === "blue" ? "#3d8bfd" : b.owner === "red" ? "#e24b4b" : "#d5dde6", name: b.def.name }));
     const facing = this.player.alive ? { x: this.player.x, z: this.player.z, yaw: this.yaw } : null;
-    this.mortarOverlay.draw(this.city, { x: pit.aimX, z: pit.aimZ }, shellPos, units, bases, facing);
+    return { units, bases, facing };
   }
 
   mortarSnapshot(): unknown[] {
@@ -5830,6 +6462,10 @@ export class Game {
 
   private enterTurret(turret: TurretState): void {
     if (turret.disabled > 0 || turret.manned) return;
+    if (this.hasMinigun()) {
+      this.announce("Can't man a turret with the Minigun.");
+      return;
+    }
     this.exitTurret();
     this.closeChute();
     this.mannedTurret = turret;
@@ -6082,6 +6718,7 @@ export class Game {
     turret.model.flash.visible = true;
     turret.flash = 0.06;
     turret.shots += 1;
+    this.pingShot(faction, turret.x, turret.z);
     this.audio.gun("turret");
     if (hitActor) {
       hitActor.lastHitBy = gunner?.id ?? (fromPlayer ? this.player.id : 0);
@@ -6215,6 +6852,7 @@ export class Game {
     const earshot = Math.max(0, 1 - Math.hypot(this.player.x - x, this.player.z - z) / 110);
     this.audio.explosion(0.25 + 0.75 * earshot, radius / 4.5);
     this.shakeFrom(x, y, z, radius);
+    this.fx.explosion(x, y, z, radius, Math.max(0, this.city.groundHeight(x, z)));
     const fire = new THREE.Mesh(
       new THREE.SphereGeometry(Math.max(1.05, radius * 0.38), 10, 8),
       new THREE.MeshBasicMaterial({ color: 0xffb15a, transparent: true, opacity: 0.88 }),
@@ -6351,6 +6989,7 @@ export class Game {
   }
 
   private updateBlasts(dt: number): void {
+    this.fx.update(dt);
     for (const blast of this.blasts) {
       blast.life -= dt;
       const t = 1 - Math.max(0, blast.life) / blast.maxLife;
@@ -6518,6 +7157,7 @@ export class Game {
   private resupplyPlayer(): void {
     for (const weapon of this.weapons) {
       const def = WEAPONS[weapon.id];
+      if (weapon.id === "minigun") continue; // one belt only, no resupply
       weapon.reserve = def.maxReserve;
       weapon.mag = def.mag;
     }
@@ -6584,6 +7224,8 @@ export class Game {
     for (const pickup of this.pickups) {
       if (!pickup.ready) continue;
       if (pickup.def.kind === "medkit") continue;
+      // Gun pickups can't swap out the minigun.
+      if (this.hasMinigun() && !["shield", "grenade"].includes(pickup.def.kind)) continue;
       const dist = Math.hypot(pickup.def.x - this.player.x, pickup.def.z - this.player.z);
       const py = pickup.def.y ?? this.city.groundHeight(pickup.def.x, pickup.def.z);
       if (dist < 2.4 && Math.abs(this.player.y - py) <= 1.6 && this.facingPoint(pickup.def.x, pickup.def.z)) {
@@ -6724,6 +7366,7 @@ export class Game {
   private reload(): void {
     const weapon = this.currentWeapon();
     const def = WEAPONS[weapon.id];
+    if (weapon.id === "minigun") return;
     if (this.player.reload > 0 || weapon.mag >= def.mag || weapon.reserve <= 0) return;
     this.player.reload = def.reload;
   }
@@ -6869,10 +7512,10 @@ export class Game {
         this.log("end", `${won ? "Blue" : "Red"} captured the enemy headquarters. Match over. Score ${blue.total} to ${red.total}.`);
       }
     } else {
-      this.award(won ? 8 : 1, won ? "Victory" : "Defeat", "result");
+      this.award(won ? COIN_VICTORY : COIN_DEFEAT, won ? "Victory" : "Defeat", "result");
       if (won && this.time < MATCH_SECONDS) {
         // Early Victory Time Bonus: proportional to the share of the 10-minute timer left.
-        const bonus = Math.round(EARLY_WIN_BONUS_MAX * (1 - this.time / MATCH_SECONDS));
+        const bonus = earlyWinBonus(this.time, MATCH_SECONDS);
         if (bonus > 0) this.award(bonus, "Early victory", "timeBonus");
       }
       writeSave(this.save);
@@ -6949,7 +7592,12 @@ export class Game {
   private award(base: number, label: string, kind: keyof MatchStats["coinBreakdown"]): void {
     if (this.spectator()) return;
     const wanted = Math.round(base * coinMultiplier(this.save));
-    const amount = Math.max(0, Math.min(wanted, MATCH_COIN_CAP - this.stats.coins));
+    const level = this.save.upgrades.coins;
+    // Only the early-victory bonus may use the top share of the cap, so a timer win stays well below it.
+    const isBonus = kind === "timeBonus";
+    const limit = isBonus ? matchCoinCap(level) : nonBonusCoinCap(level);
+    const used = isBonus ? this.stats.coins : this.stats.coins - this.stats.coinBreakdown.timeBonus;
+    const amount = Math.max(0, Math.min(wanted, limit - used));
     if (amount <= 0) return;
     this.save.coins += amount;
     this.stats.coins += amount;
@@ -6985,6 +7633,8 @@ export class Game {
     if (weapon === "car") return "Car Explosion";
     if (weapon === "propane" || weapon === "propane-large") return "Propane";
     if (weapon === "rocket") return "Rocket Launcher";
+    if (weapon === "artillery") return "Artillery";
+    if (weapon === "fall") return "Fall";
     return "Impact";
   }
 
@@ -7072,7 +7722,7 @@ export class Game {
       z: this.player.z,
       yaw: Number.isFinite(this.yaw) ? this.yaw : 0,
       pitch: Number.isFinite(this.pitch) ? this.pitch : 0,
-      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar"].includes(weaponKey),
+      explosive: ["grenade", "rocket", "car", "propane", "propane-large", "mortar", "artillery"].includes(weaponKey),
       gun: null,
       gunFlash: false,
     };
@@ -7193,6 +7843,9 @@ export class Game {
         scaleY: actor.model.root.scale.y,
         gunPitch: actor.model.gun.rotation.x,
         flash: actor.model.flash.visible,
+        gunVisible: actor.model.gun.visible,
+        rigRotX: actor.model.anim.rig.rotation.x,
+        rigPos: [actor.model.anim.rig.position.x, actor.model.anim.rig.position.y, actor.model.anim.rig.position.z],
       });
       const pose = this.sampleReplayUnit(sample.frame, sample.next, sample.alpha, actor.id);
       if (!pose || !this.finitePose(pose.x, pose.y, pose.z, pose.yaw, pose.pitch)) {
@@ -7205,8 +7858,19 @@ export class Game {
       actor.model.root.rotation.y = pose.yaw;
       actor.model.gun.rotation.x = -pose.pitch;
       actor.model.flash.visible = pose.flash;
+      // Replay bodies use the recorded pose: upright (never the live dead pose) until the lethal hit, then the fall.
+      const anim = actor.model.anim;
+      const sinceDeath = actor.id === this.player.id ? playTime - this.killCam.deathAt : pose.alive ? -1 : 1;
+      const fallT = sinceDeath <= 0 ? 0 : Math.min(1, sinceDeath / DEATH_FALL);
+      const ease = fallT * fallT * (3 - 2 * fallT);
+      anim.rig.rotation.x = -ease * 1.42;
+      anim.rig.position.set(0, 0.14 * ease, -0.25 * ease);
+      anim.legL.rotation.x = anim.legR.rotation.x = ease * 0.3;
+      anim.armL.rotation.x = anim.armR.rotation.x = -0.9 - 0.4 * ease;
+      anim.torso.rotation.x = 0;
+      actor.model.gun.visible = ease < 0.01;
       const isKiller = this.killCam.killerId === actor.id;
-      const showVictim = actor.id === this.player.id && playTime >= this.killCam.deathAt - 0.35;
+      const showVictim = actor.id === this.player.id;
       actor.model.root.visible = !isKiller && (pose.alive || showVictim);
     }
 
@@ -7355,6 +8019,9 @@ export class Game {
       actor.model.root.scale.y = saved.scaleY;
       actor.model.gun.rotation.x = saved.gunPitch;
       actor.model.flash.visible = saved.flash;
+      actor.model.gun.visible = saved.gunVisible;
+      actor.model.anim.rig.rotation.x = saved.rigRotX;
+      actor.model.anim.rig.position.set(saved.rigPos[0], saved.rigPos[1], saved.rigPos[2]);
     }
     for (const saved of this.replayTurretVisuals) {
       const turret = this.turrets.find((item) => item.id === saved.id);
@@ -7380,13 +8047,27 @@ export class Game {
     if (replaying) this.applyReplayVisuals();
     const eye = this.player.y + (this.crouch ? 1.15 : 1.62);
     const look = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), Math.cos(this.yaw) * Math.cos(this.pitch));
-    const baseFov = this.overhead ? 50 : replaying ? 70 : this.sprinting ? 76 : 70;
+    const nowMs = performance.now();
+    const rdt = Math.min(0.1, Math.max(0.001, (nowMs - (this.renderLast || nowMs - 16)) / 1000));
+    this.renderLast = nowMs;
+    // Sprint FOV kick eases in and out instead of snapping (ADS keeps its own smoothing via adsT).
+    const sprintKick = this.overhead || replaying ? 0 : this.sprinting ? 7 : 0;
+    this.fovCur += (70 + sprintKick - this.fovCur) * Math.min(1, 8 * rdt);
+    const baseFov = this.overhead ? 50 : replaying ? 70 : this.fovCur;
     const zoomed = !this.overhead && !replaying && !this.spectator() && this.adsT > 0.001;
     const targetFov = zoomed ? baseFov + (this.adsFov() - baseFov) * this.adsT : baseFov;
     const fpView = this.firstPerson || Boolean(this.mannedTurret) || (zoomed && this.adsT > 0.35);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = targetFov;
       this.camera.updateProjectionMatrix();
+    }
+    if (this.sun && this.qp.shadows && this.player) {
+      // Shadow camera follows the player, snapped to shadow texels so edges do not shimmer.
+      const texel = (SHADOW_EXTENT * 2) / this.qp.shadows;
+      const tx = Math.round(this.player.x / texel) * texel;
+      const tz = Math.round(this.player.z / texel) * texel;
+      this.sun.target.position.set(tx, 0, tz);
+      this.sun.position.set(tx + 30, 50, tz - 20);
     }
     if (replaying) {
       this.camera.up.set(0, 1, 0);
@@ -7410,7 +8091,19 @@ export class Game {
         const t = this.mannedTurret;
         this.camera.position.set(t.x - Math.sin(this.yaw) * 0.42, t.y + TURRET_BARREL_Y + 0.52, t.z - Math.cos(this.yaw) * 0.42);
       } else {
-        this.camera.position.set(this.player.x, eye, this.player.z);
+        this.camera.position.set(this.player.x, eye - this.landDip, this.player.z);
+        if (this.headBob && !replaying) {
+          const spd = this.grounded && !this.ladder && !this.mantle ? Math.hypot(this.mvx, this.mvz) * (this.sprinting ? 1.5 : 1) : 0;
+          this.bobAmt += (Math.min(1.4, spd) - this.bobAmt) * Math.min(1, 9 * rdt);
+          this.bobPhase += rdt * (6 + 5 * this.bobAmt);
+          const amp = 0.022 * this.bobAmt * (1 - this.adsT * 0.8);
+          const side = Math.cos(this.yaw);
+          const sideZ = -Math.sin(this.yaw);
+          const lateral = Math.cos(this.bobPhase) * amp * 0.6;
+          this.camera.position.x += side * lateral;
+          this.camera.position.z += sideZ * lateral;
+          this.camera.position.y += Math.abs(Math.sin(this.bobPhase)) * amp * 1.4 - amp * 0.7;
+        }
       }
       this.camera.lookAt(this.camera.position.clone().add(look));
     } else {
@@ -7434,7 +8127,7 @@ export class Game {
       this.camera.position.copy(head).add(offset.multiplyScalar(allowed));
       for (const box of collidersNear(this.city.colliders, this.camera.position.x - 0.3, this.camera.position.x + 0.3, this.camera.position.z - 0.3, this.camera.position.z + 0.3)) {
         const p = this.camera.position;
-        if (p.x > box.minX && p.x < box.maxX && p.z > box.minZ && p.z < box.maxZ && p.y > box.minY && p.y < box.maxY) {
+        if (p.x > box.minX && p.x < box.maxX && p.z > box.minZ && p.z < box.maxZ && p.y > box.minY && p.y < boxTopAt(box, p.x, p.z)) {
           this.camera.position.lerp(head, 0.72);
         }
       }
@@ -7464,13 +8157,31 @@ export class Game {
       const held = replayGun ?? this.currentWeapon().id;
       if (this.viewmodel.userData.weapon !== held) setViewmodelWeapon(this.viewmodel, held);
       const reloadLen = Math.max(0.2, WEAPONS[held].reload);
-      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1);
+      poseViewmodel(this.viewmodel, replayGun ? 0 : this.adsT, !replayGun && this.player.reload > 0 ? 1 - this.player.reload / reloadLen : -1, this.minigunAngle);
+      if (this.headBob && !replayGun) {
+        // Weapon sway: the gun lags behind look changes and rides the walk cycle.
+        let dyaw = this.yaw - this.lastYaw;
+        if (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        const dpitch = this.pitch - this.lastPitch;
+        const kk = Math.min(1, 10 * rdt);
+        this.swayX += (Math.max(-0.05, Math.min(0.05, dyaw * 0.6)) - this.swayX) * kk;
+        this.swayY += (Math.max(-0.04, Math.min(0.04, -dpitch * 0.6)) - this.swayY) * kk;
+        const hip = 1 - this.adsT * 0.85;
+        this.viewmodel.position.x += (this.swayX + Math.cos(this.bobPhase) * 0.006 * this.bobAmt) * hip;
+        this.viewmodel.position.y += (this.swayY - Math.abs(Math.sin(this.bobPhase)) * 0.008 * this.bobAmt) * hip;
+        this.viewmodel.rotation.z += this.swayX * 1.2 * hip;
+      }
     }
+    this.lastYaw = this.yaw;
+    this.lastPitch = this.pitch;
+    this.landDip = Math.max(0, this.landDip - rdt * 0.5 - this.landDip * rdt * 4);
     const muzzleFlash = this.viewmodel.getObjectByName("muzzle-flash");
     if (muzzleFlash) muzzleFlash.visible = this.viewmodel.visible && (replayGun ? Boolean(this.killCam?.gunFlash) : this.viewFlash > 0);
     if (!replaying) this.player.model.root.visible = this.player.alive && !fpView;
     this.sky.position.copy(this.camera.position);
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.renderer.render(this.scene, this.camera);
     if (replaying) this.restoreReplayVisuals();
   }
 
@@ -7489,7 +8200,9 @@ export class Game {
       ? `BLUE ${this.commanders().filter((c) => c.faction === "blue" && c.alive).length} · RED ${this.commanders().filter((c) => c.faction === "red" && c.alive).length}`
       : this.player.reload > 0
         ? "RELOADING"
-        : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
+        : weapon.id === "minigun"
+          ? `${weapon.mag} · G ${this.grenadeCount}`
+          : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
     const gunLive = this.player.alive && !this.spectator() && !this.mannedTurret && !this.mannedMortar && !this.killCam;
     const reloading = gunLive && this.player.reload > 0;
     const empty = gunLive && !reloading && weapon.mag <= 0;
@@ -7630,12 +8343,14 @@ export class Game {
     $("squad-strip").classList.toggle("hidden", !live || !this.touchMode);
     // Streak button
     const streakBtn = $("btn-streak");
-    const reward = this.uavReady ? "UAV" : this.dropReady ? "DROP" : "";
+    const reward = this.uavReady ? "UAV" : this.minigunReady ? "MINIGUN" : this.artilleryReady ? "ARTILLERY" : "";
     const uavLeft = Math.max(0, this.uavUntil - this.time);
     streakBtn.classList.toggle("hidden", !live || (!reward && uavLeft <= 0));
     streakBtn.textContent = reward ? `${reward} [Q]` : `UAV ${Math.ceil(uavLeft)}s`;
     streakBtn.classList.toggle("ready", Boolean(reward));
     $("streak-count").textContent = live && this.streak > 0 ? `STREAK ${this.streak}` : "";
+    // Parachutes are single use: shown only while one is carried, cleared as soon as it opens.
+    $("chute-ind").textContent = live && this.chuteEquipped && !this.chuteOpen ? "PARACHUTE" : "";
   }
 
   private enemyRevealed(unit: Actor): boolean {
