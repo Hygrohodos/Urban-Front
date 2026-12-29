@@ -2084,6 +2084,7 @@ export class Game {
     const baseEl = $(kind === "stick" ? "stick-base" : "aim-base");
     baseEl.style.transition = "transform 0.15s ease-out, opacity 0.12s";
     baseEl.style.transform = "translate(0, 0)";
+    for (const prop of ["left", "top", "right", "bottom"]) baseEl.style.removeProperty(prop);
     baseEl.classList.remove("live");
     const knob = $(kind === "stick" ? "stick-knob" : "aim-knob");
     knob.style.transition = "transform 0.12s ease-out";

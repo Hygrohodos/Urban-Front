@@ -508,19 +508,18 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 .stick-zone { position: absolute; left: 0; top: calc(132px + var(--safe-top)); bottom: 0; width: 42%; z-index: 1; }
 .aim-zone { position: absolute; right: 0; top: calc(48px + var(--safe-top)); bottom: 0; width: 52%; z-index: 1; }
 .stick-base { left: calc(10px + var(--safe-left)); bottom: calc(10px + var(--safe-bottom)); width: 108px; height: 108px; }
-/* The aim ring is hidden at rest; it only appears under the finger while dragging. */
-.aim-base { left: auto; right: calc(18px + var(--safe-right)); opacity: 0; transition: opacity 0.12s; }
-.aim-base.live { opacity: 1; }
+/* The aim ring rests visibly in the bottom-right corner (mirrors the move stick). */
+.aim-base { left: auto; right: calc(10px + var(--safe-right)); bottom: calc(10px + var(--safe-bottom)); width: 108px; height: 108px; opacity: 1; }
 .touch-btn.fire-left { position: absolute; left: calc(18px + var(--safe-left)); bottom: calc(130px + var(--safe-bottom)); width: 64px; height: 64px; }
-.touch-btn.crouch { right: calc(10px + var(--safe-right)); bottom: calc(16px + var(--safe-bottom)); width: 52px; height: 40px; }
-.touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(68px + var(--safe-bottom)); width: 52px; height: 40px; }
-.touch-btn.ads { right: calc(10px + var(--safe-right)); bottom: calc(120px + var(--safe-bottom)); width: 52px; height: 38px; }
-.touch-btn.fire { right: calc(74px + var(--safe-right)); bottom: calc(20px + var(--safe-bottom)); width: 78px; height: 64px; }
-.aim-cluster { right: calc(78px + var(--safe-right)); left: auto; bottom: calc(94px + var(--safe-bottom)); }
-.touch-btn.reload { width: 58px; height: 34px; }
-.touch-btn.grenade { position: absolute; right: calc(78px + var(--safe-right)); left: auto; bottom: calc(138px + var(--safe-bottom)); width: 56px; height: 36px; }
-.vitals { width: min(180px, 42vw); bottom: calc(216px + var(--safe-bottom)); }
-.action-btn { bottom: calc(262px + var(--safe-bottom)); }
+.touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(130px + var(--safe-bottom)); width: 54px; height: 40px; }
+.touch-btn.crouch { right: calc(72px + var(--safe-right)); bottom: calc(130px + var(--safe-bottom)); width: 54px; height: 40px; }
+.touch-btn.ads { right: calc(134px + var(--safe-right)); bottom: calc(130px + var(--safe-bottom)); width: 54px; height: 40px; }
+.touch-btn.fire { right: calc(128px + var(--safe-right)); bottom: calc(20px + var(--safe-bottom)); width: 72px; height: 64px; }
+.aim-cluster { right: calc(10px + var(--safe-right)); left: auto; bottom: calc(178px + var(--safe-bottom)); }
+.touch-btn.reload { width: 58px; height: 36px; }
+.touch-btn.grenade { position: absolute; right: calc(76px + var(--safe-right)); left: auto; bottom: calc(178px + var(--safe-bottom)); width: 58px; height: 36px; }
+.vitals { width: min(180px, 42vw); bottom: calc(226px + var(--safe-bottom)); }
+.action-btn { bottom: calc(272px + var(--safe-bottom)); }
 
 @media (orientation: landscape) and (max-height: 500px) {
   .topbar { top: 0; grid-template-columns: none; }
@@ -531,13 +530,14 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .stick-base { width: 96px; height: 96px; }
   .stick-zone { top: calc(122px + var(--safe-top)); }
   .touch-btn.fire-left { left: calc(18px + var(--safe-left)); bottom: calc(116px + var(--safe-bottom)); width: 56px; height: 56px; }
-  .touch-btn.crouch { right: calc(10px + var(--safe-right)); bottom: calc(10px + var(--safe-bottom)); width: 52px; height: 40px; }
-  .touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(58px + var(--safe-bottom)); width: 52px; height: 40px; }
-  .touch-btn.ads { right: calc(10px + var(--safe-right)); bottom: calc(106px + var(--safe-bottom)); width: 52px; height: 38px; }
-  .touch-btn.fire { right: calc(70px + var(--safe-right)); bottom: calc(14px + var(--safe-bottom)); width: 74px; height: 60px; }
-  .aim-cluster { right: calc(74px + var(--safe-right)); left: auto; bottom: calc(82px + var(--safe-bottom)); }
-  .touch-btn.reload { width: 58px; height: 34px; }
-  .touch-btn.grenade { right: calc(152px + var(--safe-right)); left: auto; bottom: calc(14px + var(--safe-bottom)); width: 56px; height: 36px; }
-  .vitals { width: min(186px, 32vw); bottom: calc(5px + var(--safe-bottom)); padding: 3px 6px 2px; }
+  .aim-base { width: 96px; height: 96px; }
+  .touch-btn.jump { right: calc(10px + var(--safe-right)); bottom: calc(116px + var(--safe-bottom)); width: 52px; height: 38px; }
+  .touch-btn.crouch { right: calc(70px + var(--safe-right)); bottom: calc(116px + var(--safe-bottom)); width: 52px; height: 38px; }
+  .touch-btn.ads { right: calc(130px + var(--safe-right)); bottom: calc(116px + var(--safe-bottom)); width: 52px; height: 38px; }
+  .touch-btn.fire { right: calc(116px + var(--safe-right)); bottom: calc(18px + var(--safe-bottom)); width: 72px; height: 60px; }
+  .aim-cluster { right: calc(10px + var(--safe-right)); left: auto; bottom: calc(162px + var(--safe-bottom)); }
+  .touch-btn.reload { width: 56px; height: 34px; }
+  .touch-btn.grenade { right: calc(74px + var(--safe-right)); left: auto; bottom: calc(162px + var(--safe-bottom)); width: 56px; height: 34px; }
+  .vitals { width: min(180px, 30vw); bottom: calc(5px + var(--safe-bottom)); padding: 3px 6px 2px; }
   .action-btn { bottom: calc(58px + var(--safe-bottom)); min-height: 38px; }
 }
