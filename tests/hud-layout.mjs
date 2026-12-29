@@ -16,7 +16,7 @@ for (const [name, width, height] of [["landscape", 844, 390], ["portrait", 390, 
     for (const el of document.querySelectorAll("section")) if (el.id !== "hud") el.classList.add("hidden");
   });
   const res = await page.evaluate(() => {
-    const sel = ["#btn-fire", "#btn-fire-left", "#btn-ads", "#btn-jump", "#btn-crouch", "#btn-reload", "#btn-grenade", "#stick-base", ".vitals"];
+    const sel = ["#btn-fire", "#btn-fire-left", "#btn-ads", "#btn-jump", "#btn-crouch", "#btn-reload", "#btn-grenade", "#stick-base", "#aim-base", ".vitals"];
     const rects = sel.map((s) => {
       const el = document.querySelector(s);
       const r = el.getBoundingClientRect();
@@ -47,6 +47,12 @@ for (const [name, width, height] of [["landscape", 844, 390], ["portrait", 390, 
     if (sb.left > 24 || innerHeight - sb.bottom > 24) layout.push("stick-base not in bottom-left corner");
     if (fl.bottom > sb.top) layout.push("fire-left not above stick-base");
     if (fl.top < mm.bottom || fl.top < tl.bottom) layout.push("fire-left overlaps minimap/tactical-left");
+    const ab = R("#aim-base"), ff = R("#btn-fire");
+    if (getComputedStyle(document.querySelector("#aim-base")).opacity === "0") layout.push("aim-base hidden at rest");
+    if (innerWidth - ab.right > 24 || innerHeight - ab.bottom > 24) layout.push("aim-base not in bottom-right corner");
+    if (ff.right > ab.left) layout.push("fire not left of aim-base");
+    for (const s of ["#btn-jump", "#btn-crouch", "#btn-ads", "#btn-reload", "#btn-grenade"])
+      if (R(s).bottom > ab.top) layout.push(`${s} not above aim-base`);
     const mid = hit(innerWidth * 0.7, innerHeight * 0.45);
     return { layout, overlaps, offscreen, covered, aimHit: mid && (mid.id || mid.className) };
   });
