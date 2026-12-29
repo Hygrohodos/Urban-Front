@@ -50,6 +50,8 @@ export interface Controls {
   mz: number;
   jump: boolean;
   fire: boolean;
+  /** Auto-fire (Urban Front): shoot by itself while the crosshair is on a zombie in range with a clear line. */
+  autoFire?: boolean;
   barricade: boolean;
   /** Edge-triggered (true for one update): reload, cycle weapon, throw a grenade. */
   reload?: boolean;
@@ -379,13 +381,26 @@ export class Sim {
     const p = this.player;
     if (ctl.swap) switchWeapon(g);
     if (ctl.reload && startReload(g)) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
-    const t = tickGear(g, dt, !!ctl.fire);
+    const t = tickGear(g, dt, !!ctl.fire || (!!ctl.autoFire && this.autoFireTarget()));
     p.fireCd = g.cooldown;
     if (t.dry) this.events.push({ type: "dry", x: p.x, y: p.y, z: p.z });
     if (t.reloaded) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
     if (t.shots > 0) this.firePlayer();
     if (ctl.grenade) this.throwGrenade();
     this.updateGrenades(dt);
+  }
+
+  /** True when a zombie (never a civilian or squad bot) is under the crosshair, in range, in line of sight, and the gun can fire. */
+  autoFireTarget(): boolean {
+    const p = this.player;
+    if (!p.alive || this.gear.reload > 0) return false;
+    const w = currentWeapon(this.gear);
+    if (w.mag <= 0) return false;
+    const def = WEAPONS[w.id];
+    if (w.id === "sniper" && this.ads > 0.5) return false;
+    const cp = Math.cos(p.pitch);
+    const hit = this.crowd.raycast(p.x, p.y + this.eyeHeight(), p.z, -Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp, def.range);
+    return !!hit && this.crowd.kind[hit.index] === KIND_ZOMBIE;
   }
 
   private eyeHeight(): number {
@@ -498,7 +513,14 @@ export class Sim {
     // Aim down sights tightens the spread by 55%, as in Urban Front.
     const spread = def.spread * (1 - 0.55 * this.ads) * (p.crouch ? 0.8 : 1);
     const eye = p.y + this.eyeHeight();
-    for (let i = 0; i < def.pellets; i++) this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
+    let hitZombie = false;
+    const killedBefore = this.crowd.zombiesKilled;
+    for (let i = 0; i < def.pellets; i++) {
+      const h = this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
+      if (h >= 0 && this.crowd.kind[h] === KIND_ZOMBIE) hitZombie = true;
+    }
+    if (this.crowd.zombiesKilled > killedBefore) hitZombie = true;
+    if (hitZombie) this.events.push({ type: "hit", x: p.x, y: eye, z: p.z });
     this.events.push({ type: "shot", x: p.x, y: eye, z: p.z, weapon: w.id });
     this.crowd.hearNoise(p.x, p.y, p.z, 38);
   }
