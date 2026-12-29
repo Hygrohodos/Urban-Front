@@ -5,6 +5,8 @@ import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
 import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
+import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
+import { KIND_ZOMBIE } from "./sim/crowd";
 import { currentWeapon } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
 import { WEAPONS } from "../../src/data";
@@ -612,27 +614,8 @@ function drawMinimap(s: Sim, t: number): void {
   mctx.drawImage(miniBg, 0, 0);
   const px = (s.player.x + 200) * sc;
   const pz = (s.player.z + 200) * sc;
-  if (RULES[s.difficulty].markers === "near") {
-    mctx.strokeStyle = "rgba(226,75,75,0.5)";
-    mctx.setLineDash([3, 3]);
-    mctx.beginPath();
-    mctx.arc(px, pz, map.size * 0.2 * sc, 0, Math.PI * 2);
-    mctx.stroke();
-    mctx.setLineDash([]);
-  }
-  const c = s.crowd;
-  const pulse = 1.5 + 1.5 * Math.abs(Math.sin(t * 4));
-  mctx.fillStyle = "#ff3b3b";
-  for (const i of s.pingedZombies()) {
-    const x = (c.x[i] + 200) * sc;
-    const z = (c.z[i] + 200) * sc;
-    mctx.globalAlpha = 0.35;
-    mctx.beginPath();
-    mctx.arc(x, z, 2 + pulse, 0, Math.PI * 2);
-    mctx.fill();
-    mctx.globalAlpha = 1;
-    mctx.fillRect(x - 1.5, z - 1.5, 3, 3);
-  }
+  // No zombie dots on the minimap: zombies are only shown as direction segments around the crosshair.
+  void t;
   mctx.fillStyle = "#4da3ff";
   for (const b of s.bots) {
     if (!b.alive) continue;
@@ -653,32 +636,56 @@ function drawMinimap(s: Sim, t: number): void {
 
 const pingCanvas = $<HTMLCanvasElement>("pings");
 const pctx = pingCanvas.getContext("2d")!;
-const tmpV = new THREE.Vector3();
+/** Live civilian-tag flashes (world position + remaining seconds). */
+const tagFlashes: { x: number; z: number; t: number }[] = [];
+/** Smoothed per-segment state so segments fade in and out. */
+const indAlpha = new Float32Array(IND_BINS);
+const indStr = new Float32Array(IND_BINS);
+const indFlash = new Float32Array(IND_BINS);
+const indTarget = new Float32Array(IND_BINS);
+const indTFlash = new Float32Array(IND_BINS);
+let lastPingT = 0;
+/** Incoming-fire style direction segments on a ring around the crosshair (no world markers). */
 function drawPings(s: Sim, t: number): void {
-  pctx.clearRect(0, 0, pingCanvas.width, pingCanvas.height);
-  if (RULES[s.difficulty].markers === "none") return;
-  const c = s.crowd;
+  const dt = Math.min(0.1, Math.max(0, t - lastPingT));
+  lastPingT = t;
   const w = pingCanvas.width;
   const h = pingCanvas.height;
-  const r = 7 + 4 * Math.abs(Math.sin(t * 4));
-  pctx.lineWidth = 2;
-  let n = 0;
-  for (const i of s.pingedZombies()) {
-    if (n++ > 120) break;
-    tmpV.set(c.x[i], c.y[i] + 2.3, c.z[i]).project(camera);
-    if (tmpV.z > 1 || Math.abs(tmpV.x) > 1.05 || Math.abs(tmpV.y) > 1.05) continue;
-    const x = (tmpV.x * 0.5 + 0.5) * w;
-    const y = (-tmpV.y * 0.5 + 0.5) * h;
-    pctx.strokeStyle = "rgba(255,60,60,0.9)";
+  pctx.clearRect(0, 0, w, h);
+  for (let i = tagFlashes.length - 1; i >= 0; i--) {
+    tagFlashes[i].t -= dt;
+    if (tagFlashes[i].t <= 0) tagFlashes.splice(i, 1);
+  }
+  const c = s.crowd;
+  const zs: { x: number; z: number }[] = [];
+  if (RULES[s.difficulty].markers !== "none") {
+    for (let i = 0; i < c.count; i++) if (c.kind[i] === KIND_ZOMBIE) zs.push({ x: c.x[i], z: c.z[i] });
+  }
+  indTarget.fill(0);
+  indTFlash.fill(0);
+  for (const g of buildIndicators(s.difficulty, map.size, s.player, zs, tagFlashes)) {
+    indTarget[g.bin] = g.strength;
+    indTFlash[g.bin] = g.flash ? 1 : 0;
+    indStr[g.bin] = g.strength;
+  }
+  const k = 1 - Math.exp(-dt * 10);
+  const unit = Math.min(w, h);
+  const radius = unit * 0.13;
+  const step = (Math.PI * 2) / IND_BINS;
+  pctx.lineCap = "round";
+  for (let b = 0; b < IND_BINS; b++) {
+    indAlpha[b] += (indTarget[b] - indAlpha[b]) * k;
+    indFlash[b] += (indTFlash[b] - indFlash[b]) * k;
+    if (indAlpha[b] < 0.02) continue;
+    // Bin 0 is straight up on screen, clockwise.
+    const mid = b * step - Math.PI / 2;
+    const half = step * 0.32;
+    const f = Math.round(60 + 140 * indFlash[b]);
+    pctx.lineWidth = Math.max(2, unit * (0.006 + 0.012 * indStr[b]));
+    pctx.strokeStyle = `rgba(255,${f},${f},${(0.25 + 0.6 * indAlpha[b]).toFixed(3)})`;
     pctx.beginPath();
-    pctx.arc(x, y, r, 0, Math.PI * 2);
+    pctx.arc(w / 2, h / 2, radius, mid - half, mid + half);
     pctx.stroke();
-    pctx.fillStyle = "rgba(255,60,60,0.95)";
-    pctx.beginPath();
-    pctx.moveTo(x - 5, y + r + 3);
-    pctx.lineTo(x + 5, y + r + 3);
-    pctx.lineTo(x, y + r + 10);
-    pctx.fill();
   }
 }
 
@@ -837,6 +844,9 @@ function frame(now: number): void {
     if (e.type === "ammo" || e.type === "resupply") toast(e.type === "ammo" ? "Ammo crate: weapons and grenade restocked" : "Squad landed: ammo fully resupplied");
   }
   audio.handle(events, p.x, p.y, p.z);
+  if (RULES[sim.difficulty].markers !== "none") {
+    for (const e of events) if (e.type === "turn" && tagFlashes.length < 16) tagFlashes.push({ x: e.x, z: e.z, t: TAG_FLASH_S });
+  }
   const h0 = sim.helis[0];
   audio.heli(!!h0 && h0.stage !== "out", h0?.x ?? 0, h0?.y ?? 0, h0?.z ?? 0);
   city.updateDoors();
