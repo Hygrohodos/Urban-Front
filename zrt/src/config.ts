@@ -10,7 +10,12 @@ export const CIV_WALK = 1.7;
 export const ZOMBIE_SPEED = CIV_SPEED * 2;
 /** Zombies that are not hunting shamble at a fraction of full speed. */
 export const ZOMBIE_WANDER = ZOMBIE_SPEED * 0.45;
-export const PLAYER_SPEED = 5.4;
+/** Top speed at a full joystick push (old 5.4 m/s walk x Urban Front's 1.55 sprint; there is no sprint button). */
+export const PLAYER_SPEED = 8.4;
+/** The first time this % of the population has been infected, a minigun supply crate drops (once per mission). */
+export const MINIGUN_DROP_PCT = 50;
+/** A hit above this height over a zombie's feet is a headshot and kills it outright. */
+export const HEAD_HEIGHT = 1.4;
 
 export const MAP_SIZE = 400;
 export const TOUCH_RADIUS = 0.9;
@@ -18,6 +23,11 @@ export const PLAYER_MAX_HP = 100;
 export const ZOMBIE_HP = 100;
 export const ZOMBIE_BITE_COOLDOWN = 0.9;
 export const ZOMBIE_REACH = 1.25;
+/** Zombies keep at least this far between centres (hard push-apart), and lean away from each other inside the fan radius. */
+export const ZOMBIE_SPACING = 0.78;
+export const ZOMBIE_FAN = 1.6;
+/** Zombies are kept this far from the player and squad bots' centres. */
+export const ZOMBIE_BODY_CLEAR = 0.7;
 
 export const MISSION_BASE_COINS = 200;
 export const FRIENDLY_FIRE_COIN_PENALTY = 3;
@@ -25,6 +35,8 @@ export const MAX_SQUAD = 4;
 export const REINFORCE_STEP = 0.2;
 
 export const BARRICADE_HOLD_SECONDS = 2.2;
+/** Holding BAR at a barricaded door takes it down again in about a second. */
+export const UNBARRICADE_HOLD_SECONDS = 1;
 export const BARRICADE_HP = 14;
 export const ZOMBIE_BASH_DPS = 2;
 export const SHUT_DOOR_HP = 3;
@@ -65,7 +77,7 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     zombieSight: [8, 5],
     zombieChaseLose: 14,
     zombieLurk: { chance: 0.9, min: 60, max: 180 },
-    hideTime: [60, 120],
+    hideTime: [30, 65],
     shutDoorHp: 12,
     squad: "follow",
     blurb: "All zombies pinged. 10 dmg/bite. Civilians flee early and hide.",

@@ -103,6 +103,29 @@ export class ZrtAudio {
     };
   }
 
+  /** Urban Front's explosion: crack, blast body, debris, and a low sub rumble (positional). */
+  private explosion(x: number, y: number, z: number, vol: number): void {
+    const c = this.ctx;
+    if (!c || this.muted || vol <= 0.02) return;
+    this.burst(x, y, z, 3000, 0.05, 0.6 * vol, 0.5);
+    this.burst(x, y, z, 300, 0.55, 0.9 * vol, 0.4);
+    this.burst(x, y, z, 1500, 0.25, 0.2 * vol, 0.5);
+    this.burst(x, y, z, 100, 0.9, 0.5 * vol, 0.5);
+    const now = c.currentTime;
+    const pan = this.panner(x, y, z);
+    const o = c.createOscillator();
+    o.type = "sawtooth";
+    o.frequency.setValueAtTime(58, now);
+    o.frequency.exponentialRampToValueAtTime(30, now + 0.5);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.35 * vol, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+    o.connect(g).connect(pan);
+    o.start(now);
+    o.stop(now + 0.65);
+    o.onended = () => pan.disconnect();
+  }
+
   private burst(x: number, y: number, z: number, freq: number, dur: number, gain: number, q = 1): void {
     const c = this.ctx;
     if (!c || !this.noise || this.muted) return;
@@ -152,6 +175,12 @@ export class ZrtAudio {
           if (d > 0.5) this.burst(e.x, e.y, e.z, 1800, 0.18, 0.55, 0.6);
           else this.burst(px, py + 1.5, pz, 1800, 0.16, 0.45, 0.6);
           break;
+        case "minigun-drop":
+          this.burst(e.x, e.y + 1, e.z, 700, 0.5, 0.5, 0.8);
+          break;
+        case "minigun-pickup":
+          this.burst(px, py + 1.5, pz, 340, 0.3, 0.5, 0.8);
+          break;
         case "turn":
         case "bite":
           if (d < 90) this.growl(e.x, e.y, e.z);
@@ -178,7 +207,7 @@ export class ZrtAudio {
           this.burst(px, py + 1.4, pz, 600, 0.1, 0.2, 2);
           break;
         case "blast":
-          if (d < 160) this.burst(e.x, e.y, e.z, 140, 0.7, 1.0, 0.7);
+          this.explosion(e.x, e.y, e.z, Math.max(0.25, 1 - d / 160));
           break;
         case "ammo":
         case "resupply":

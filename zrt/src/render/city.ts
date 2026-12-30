@@ -1,6 +1,7 @@
 /** Builds the Downtown scene: merged low-poly buildings, streets, props and instanced doors. */
 import * as THREE from "three";
 import type { Building, MapData, RenderBox } from "../map/types";
+import { makeStreetCar } from "../../../src/models";
 
 function windowTexture(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -178,6 +179,16 @@ export class CityView {
     this.lastOpen = new Float32Array(nd).fill(-1);
     this.lastBar = new Float32Array(nd).fill(-1);
     g.add(this.doorMesh, this.plankMesh);
+
+    // Cars: Urban Front's makeStreetCar model (same placement, collider and colours as before).
+    // The model's long axis is along +z, so rotating by yaw points it along (sin yaw, cos yaw).
+    map.cars.forEach((c, i) => {
+      const car = makeStreetCar(i % 7 === 3 ? "van" : "sedan", c.color, true).intact;
+      car.position.set(c.x, 0, c.z);
+      car.rotation.y = c.yaw;
+      car.name = "street-car";
+      g.add(car);
+    });
     this.updateDoors(true);
   }
 

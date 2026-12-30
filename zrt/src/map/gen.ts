@@ -15,6 +15,8 @@
  * plain ramps the player and NPCs can walk.
  */
 import { mulberry32 } from "../rng";
+import { CAR_H, carAabb, placeCars } from "./cars";
+import { FOOT_LATERAL, STREET_CENTERS } from "./footpath";
 import type {
   Block,
   Box,
@@ -59,7 +61,10 @@ class Gen {
   nflag: number[] = [];
   nbld: number[] = [];
   nlevel: number[] = [];
+  nlane: number[] = [];
   adj: number[][] = [];
+  /** Ground-floor doors on the left / right / back walls (the front door is handled separately). */
+  sideDoors: { building: number; door: number; node: number; ox: number; oz: number; nx: number; nz: number }[] = [];
 
   node(x: number, y: number, z: number, flag: number, b: number, level: number): number {
     this.nx.push(x);
@@ -68,6 +73,7 @@ class Gen {
     this.nflag.push(flag);
     this.nbld.push(b);
     this.nlevel.push(level);
+    this.nlane.push(0);
     this.adj.push([]);
     return this.nx.length - 1;
   }
@@ -96,6 +102,7 @@ function genBuilding(
   floors: number,
   basement: boolean,
   facade: number,
+  open: (x: number, z: number) => boolean,
 ): void {
   const T = WALL_T;
   const H = LEVEL_H;
@@ -220,6 +227,18 @@ function genBuilding(
   const BL_V0 = 23.3;
   const blDoorV = (23.15 + S) / 2;
 
+  // One entrance per exterior side that faces open ground: left/right doors open onto the ends of the corridor, the
+  // back door onto the back room that contains the middle of the rear wall. A side that is flush against another
+  // building or the map edge gets none.
+  const SIDE_V = 16.0;
+  const backRoom = [0, 1, 2].find((i) => S / 2 < brEdges[i + 1]) ?? 1;
+  const backC = (brEdges[backRoom] + brEdges[backRoom + 1]) / 2;
+  const sideOpen = {
+    left: open(...m(-3, SIDE_V)),
+    right: open(...m(S + 3, SIDE_V)),
+    back: open(...m(backC, S + 3)),
+  };
+
   const levelY = (k: number): number => k * H;
   const stairA: number[] = []; // landing node A per level
   const stairB: number[] = [];
@@ -244,9 +263,10 @@ function genBuilding(
 
     // Exterior walls.
     hWall(T / 2, 0, S, y, y1, k === 0 ? [{ c: S / 2, w: 1.8, door: true }] : [], lvlPart, facade);
-    hWall(S - T / 2, 0, S, y, y1, [], lvlPart, facade);
-    vWall(T / 2, T, S - T, y, y1, [], lvlPart, facade);
-    vWall(S - T / 2, T, S - T, y, y1, [], lvlPart, facade);
+    const sg = (on: boolean, c: number, w: number): Gap[] => (k === 0 && on ? [{ c, w, door: true }] : []);
+    hWall(S - T / 2, 0, S, y, y1, sg(sideOpen.back, backC, 1.4), lvlPart, facade);
+    vWall(T / 2, T, S - T, y, y1, sg(sideOpen.left, SIDE_V, 1.5), lvlPart, facade);
+    vWall(S - T / 2, T, S - T, y, y1, sg(sideOpen.right, SIDE_V, 1.5), lvlPart, facade);
 
     // Floor slab at this level (basement floor, or ground slab with a stair hole).
     const hole = k > kmin;
@@ -388,6 +408,38 @@ function genBuilding(
       const bl = rows[rows.length - 1];
       prop(bl.u0 + 1.4, bl.v1 - 1.4, 1.8, 0.9, 0.9, y, propColor[bl.type] ?? 0x888888, "inner");
     }
+    // Back door (into the back room that contains the middle of the rear wall).
+    if (k === 0 && sideOpen.back) {
+      const did = mkDoor(backC, S - T / 2, true, k, y, 1.4, false);
+      const inn = nd(backC, S - 1.3, y, 2, k);
+      const out = nd(backC, S + 1.2, y, 2, k);
+      g.doors[did].nodeA = out;
+      g.doors[did].nodeB = inn;
+      g.link(out, inn, did);
+      g.link(inn, roomNodes[5 + backRoom]);
+      const [ox, oz] = m(backC, S + 1.2);
+      const [dx, dz] = m(backC, S - T / 2);
+      g.sideDoors.push({ building: id, door: did, node: out, ox, oz, nx: Math.sign(ox - dx), nz: Math.sign(oz - dz) });
+    }
+    // Left / right doors onto the two ends of the corridor.
+    if (k === 0) {
+      for (const [on, u, cu, uIn, uOut] of [
+        [sideOpen.left, T / 2, SHAFT_C, 1.3, -1.2],
+        [sideOpen.right, S - T / 2, S - 1.5, S - 1.3, S + 1.2],
+      ] as [boolean, number, number, number, number][]) {
+        if (!on) continue;
+        const did = mkDoor(u, SIDE_V, false, k, y, 1.5, false);
+        const inn = nd(uIn, SIDE_V, y, 2, k);
+        const out = nd(uOut, SIDE_V, y, 2, k);
+        g.doors[did].nodeA = out;
+        g.doors[did].nodeB = inn;
+        g.link(out, inn, did);
+        g.link(inn, corrNode(cu));
+        const [ox, oz] = m(uOut, SIDE_V);
+        const [dx, dz] = m(u, SIDE_V);
+        g.sideDoors.push({ building: id, door: did, node: out, ox, oz, nx: Math.sign(ox - dx), nz: Math.sign(oz - dz) });
+      }
+    }
     // Stairwell room + door.
     {
       const did = mkDoor(SHAFT_C, B, true, k, y, DOOR_W, false);
@@ -517,14 +569,17 @@ export function generateMap(seed = 20260101): MapData {
   const rnd = mulberry32(seed);
   const g = new Gen();
   const blocks: Block[] = [];
-  const streetCenters = [-192, -96, 0, 96, 192];
+  const streetCenters = STREET_CENTERS;
 
   // Street lattice nodes: every street line carries a node each 24 m; intersections are shared.
   const N = 17;
   const lat: number[][] = Array.from({ length: N }, () => Array(N).fill(-1));
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
-      if (i % 4 === 0 || j % 4 === 0) lat[i][j] = g.node(latCoord(i), 0, latCoord(j), 0, -1, 0);
+      if (i % 4 === 0 || j % 4 === 0) {
+        lat[i][j] = g.node(latCoord(i), 0, latCoord(j), 0, -1, 0);
+        g.nlane[lat[i][j]] = 1;
+      }
     }
   }
   for (let i = 0; i < N; i++) {
@@ -534,6 +589,63 @@ export function generateMap(seed = 20260101): MapData {
       if (j + 1 < N && lat[i][j + 1] >= 0 && i % 4 === 0) g.link(lat[i][j], lat[i][j + 1]);
     }
   }
+  // Footpath graph: a node line FOOT_LATERAL either side of every street centre line (mid-block nodes every 24 m),
+  // joined across the street only between the corner nodes of an intersection, so crossings are square to the road.
+  const walkNodes: number[] = [];
+  const footMemo = new Map<string, number>();
+  const footNode = (x: number, z: number): number => {
+    const key = Math.round(x * 10) + "," + Math.round(z * 10);
+    let n = footMemo.get(key);
+    if (n === undefined) {
+      n = g.node(x, 0, z, 0, -1, 0);
+      g.nlane[n] = 2;
+      footMemo.set(key, n);
+      walkNodes.push(n);
+    }
+    return n;
+  };
+  for (const axis of [0, 1]) {
+    for (const L of streetCenters) {
+      for (const side of [-1, 1]) {
+        const off = L + side * FOOT_LATERAL;
+        if (Math.abs(off) > 197) continue;
+        const ts: number[] = [];
+        for (let j = 0; j < streetCenters.length; j++) {
+          const M = streetCenters[j];
+          for (const t of [M - FOOT_LATERAL, M + FOOT_LATERAL]) if (Math.abs(t) <= 197) ts.push(t);
+          if (j + 1 < streetCenters.length) for (const k of [24, 48, 72]) ts.push(M + k);
+        }
+        ts.sort((a, b) => a - b);
+        let prev = -1;
+        for (const t of ts) {
+          const n = axis === 0 ? footNode(off, t) : footNode(t, off);
+          if (prev >= 0) g.link(prev, n);
+          prev = n;
+        }
+      }
+    }
+  }
+  /** Link a node to its nearest footpath nodes (so calm walkers can reach it without touching the road). */
+  const linkToFoot = (n: number, maxD: number, sameSide: boolean | "x" | "z" = false): void => {
+    const near = walkNodes
+      .filter((w) => w !== n)
+      .map((w) => ({ w, d: Math.hypot(g.nx[w] - g.nx[n], g.nz[w] - g.nz[n]) }))
+      .filter((o) => o.d < maxD)
+      // Kerb nodes only join the pavement on their own side of the street (no mid-block crossings).
+      // ("x" / "z" name the street's normal axis: only pavement within 1.6 m of that coordinate counts as the same side.)
+      .filter(
+        (o) =>
+          !sameSide ||
+          (sameSide === "x"
+            ? Math.abs(g.nx[o.w] - g.nx[n])
+            : sameSide === "z"
+              ? Math.abs(g.nz[o.w] - g.nz[n])
+              : Math.min(Math.abs(g.nx[o.w] - g.nx[n]), Math.abs(g.nz[o.w] - g.nz[n]))) < 1.6,
+      )
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 2);
+    for (const o of near) g.link(n, o.w);
+  };
   const nearestLat = (x: number, z: number): number => {
     let best = -1;
     let bd = Infinity;
@@ -588,6 +700,7 @@ export function generateMap(seed = 20260101): MapData {
                 c.reduce((p, q) => (Math.hypot(g.nx[q] - g.nx[n], g.nz[q] - g.nz[n]) < Math.hypot(g.nx[p] - g.nx[n], g.nz[p] - g.nz[n]) ? q : p));
               if (sx !== null) g.link(n, closest(onStreet(1, sx, g.nz[n])));
               if (sz !== null) g.link(n, closest(onStreet(0, sz, g.nx[n])));
+              linkToFoot(n, 24);
             }
           }
         }
@@ -613,7 +726,9 @@ export function generateMap(seed = 20260101): MapData {
           const floors = 2 + Math.floor(rnd() * 4);
           const basement = rnd() < 0.45;
           const facade = FACADES[Math.floor(rnd() * FACADES.length)];
-          genBuilding(g, bid, x0, z0, S, facing, type, floors, basement, facade);
+          genBuilding(g, bid, x0, z0, S, facing, type, floors, basement, facade, (px, pz) =>
+            Math.abs(px) < 198 && Math.abs(pz) < 198 && !g.buildings.some((o) => px > o.x0 - 0.5 && px < o.x1 + 0.5 && pz > o.z0 - 0.5 && pz < o.z1 + 0.5),
+          );
           const b = g.buildings[bid];
           pending.push({ frontNode: b.frontNode, building: bid, facing, bx0, bz0, bx1, bz1 });
           bid++;
@@ -643,10 +758,80 @@ export function generateMap(seed = 20260101): MapData {
       street = onStreet(1, p.bx1 + 8, fz);
     }
     const curb = g.node(cx, 0, cz, 0, -1, 0);
+    g.nlane[curb] = 2;
     g.link(p.frontNode, curb);
+    linkToFoot(curb, 30, p.facing < 2 ? "z" : "x");
     for (const s of street) g.link(curb, s);
   }
   void nearestLat;
+
+  // Side / back doors. Doors facing a street join the kerb exactly like the front doors; doors facing the alley that
+  // runs through the middle of the block join the alley's centre line, which opens onto the street at all four ends.
+  type Alley = { v: [number, number][]; h: [number, number][]; cx: number; cz: number };
+  const alleys = new Map<string, Alley>();
+  const alleyOf = (bx0: number, bz0: number): Alley => {
+    const key = bx0 + "," + bz0;
+    let a = alleys.get(key);
+    if (!a) {
+      const cx = bx0 + BLOCK / 2;
+      const cz = bz0 + BLOCK / 2;
+      const mk = (x: number, z: number): number => {
+        const n = g.node(x, 0, z, 0, -1, 0);
+        g.nlane[n] = 2;
+        return n;
+      };
+      const c = mk(cx, cz);
+      const al: Alley = { v: [[cz, c]], h: [[cx, c]], cx, cz };
+      const ends: [number, number, 0 | 1, number, "v" | "h", number][] = [
+        [cx, bz0 - 1, 0, bz0 - 8, "v", bz0 - 1],
+        [cx, bz0 + BLOCK + 1, 0, bz0 + BLOCK + 8, "v", bz0 + BLOCK + 1],
+        [bx0 - 1, cz, 1, bx0 - 8, "h", bx0 - 1],
+        [bx0 + BLOCK + 1, cz, 1, bx0 + BLOCK + 8, "h", bx0 + BLOCK + 1],
+      ];
+      for (const [ex, ez, axis, sc, line, coord] of ends) {
+        const e = mk(ex, ez);
+        linkToFoot(e, 30, axis === 0 ? "z" : "x");
+        for (const sn of onStreet(axis, sc, axis === 0 ? ex : ez)) g.link(e, sn);
+        al[line].push([coord, e]);
+      }
+      alleys.set(key, al);
+      a = al;
+    }
+    return a;
+  };
+  for (const sd of g.sideDoors) {
+    const b = g.buildings[sd.building];
+    const bi = Math.floor((b.x0 + b.size / 2 - ORIGIN) / PITCH);
+    const bj = Math.floor((b.z0 + b.size / 2 - ORIGIN) / PITCH);
+    const bx0 = ORIGIN + PITCH * bi;
+    const bz0 = ORIGIN + PITCH * bj;
+    const edge = sd.nx > 0 ? bx0 + BLOCK : sd.nx < 0 ? bx0 : sd.nz > 0 ? bz0 + BLOCK : bz0;
+    const dist = Math.abs((sd.nx !== 0 ? sd.ox : sd.oz) - edge);
+    if (dist < 4) {
+      // Street side: kerb node 1 m beyond the block edge.
+      const cx = sd.nx !== 0 ? edge + sd.nx : sd.ox;
+      const cz = sd.nz !== 0 ? edge + sd.nz : sd.oz;
+      const curb = g.node(cx, 0, cz, 0, -1, 0);
+      g.nlane[curb] = 2;
+      g.link(sd.node, curb);
+      linkToFoot(curb, 30, sd.nx !== 0 ? "x" : "z");
+      const street = sd.nx !== 0 ? onStreet(1, edge + sd.nx * 8, sd.oz) : onStreet(0, edge + sd.nz * 8, sd.ox);
+      for (const sn of street) g.link(curb, sn);
+    } else {
+      const al = alleyOf(bx0, bz0);
+      const line = sd.nx !== 0 ? al.v : al.h;
+      const n = g.node(sd.nx !== 0 ? al.cx : sd.ox, 0, sd.nx !== 0 ? sd.oz : al.cz, 0, -1, 0);
+      g.nlane[n] = 2;
+      g.link(sd.node, n);
+      line.push([sd.nx !== 0 ? sd.oz : sd.ox, n]);
+    }
+  }
+  for (const al of alleys.values()) {
+    for (const line of [al.v, al.h]) {
+      line.sort((p, q) => p[0] - q[0]);
+      for (let i = 0; i + 1 < line.length; i++) if (line[i][0] !== line[i + 1][0]) g.link(line[i][1], line[i + 1][1]);
+    }
+  }
 
   const nav: NavData = {
     x: Float32Array.from(g.nx),
@@ -655,17 +840,48 @@ export function generateMap(seed = 20260101): MapData {
     flag: Uint8Array.from(g.nflag),
     building: Int16Array.from(g.nbld),
     level: Int8Array.from(g.nlevel),
+    lane: Uint8Array.from(g.nlane),
     adj: g.adj,
     count: g.nx.length,
   };
-  // Ammo crates: one in every sixth building, tucked in a ground-floor storage room (else backroom / lobby) corner.
+  // Ammo crates: indoors in an apartment, office or shop backroom of every fourth building (never a stairwell), plus
+  // three outside (one in each plaza, one on the street).
   const ammoCrates: MapData["ammoCrates"] = [];
   for (const b of g.buildings) {
-    if (b.id % 6 !== 2) continue;
-    const ground = g.rooms.filter((r) => r.building === b.id && r.level === 0);
-    const room = ground.find((r) => r.type === "storage") ?? ground.find((r) => r.type === "backroom") ?? ground.find((r) => r.type === "lobby");
-    if (!room || room.x1 - room.x0 < 2 || room.z1 - room.z0 < 2) continue;
-    ammoCrates.push({ x: room.x0 + 0.8, y: room.y, z: room.z0 + 0.8, building: b.id });
+    if (b.id % 4 !== 1) continue;
+    const cands = g.rooms.filter(
+      (r) => r.building === b.id && r.level >= 0 && (r.type === "apartment" || r.type === "office" || r.type === "backroom") && r.x1 - r.x0 >= 2.6 && r.z1 - r.z0 >= 2.6,
+    );
+    if (!cands.length) continue;
+    const room = cands[(b.id * 5 + 1) % cands.length];
+    const here = g.doors.filter((d) => d.building === b.id && Math.abs(d.y - room.y) < 1.5);
+    const corners: [number, number][] = [
+      [room.x0 + 0.8, room.z0 + 0.8],
+      [room.x1 - 0.8, room.z0 + 0.8],
+      [room.x0 + 0.8, room.z1 - 0.8],
+      [room.x1 - 0.8, room.z1 - 0.8],
+    ];
+    const score = (c: [number, number]): number => Math.min(99, ...here.map((d) => Math.hypot(d.x - c[0], d.z - c[1])));
+    const best = corners.reduce((p, q) => (score(q) > score(p) ? q : p));
+    ammoCrates.push({ x: best[0], y: room.y, z: best[1], building: b.id, indoor: true, room: room.id });
+  }
+  for (const bl of blocks.filter((q) => q.kind === "plaza")) {
+    ammoCrates.push({ x: bl.x0 + 30, y: 0, z: bl.z0 + 50, building: -1, indoor: false, room: -1 });
+  }
+  ammoCrates.push({ x: 4, y: 0, z: 4, building: -1, indoor: false, room: -1 });
+
+  // Cars on the streets (solid colliders, clear of doors, crates and the player spawn).
+  const cars = placeCars({
+    doors: g.doors,
+    buildings: g.buildings,
+    nav,
+    streetCenters,
+    avoid: [[playerSpawn.x, playerSpawn.z, 6], ...ammoCrates.filter((c) => !c.indoor).map((c): [number, number, number] => [c.x, c.z, 2])],
+    rnd,
+  });
+  for (const c of cars) {
+    const bb = carAabb(c);
+    g.walls.push({ x0: bb.x0, x1: bb.x1, z0: bb.z0, z1: bb.z1, y0: 0, y1: CAR_H, door: -1, building: -1 });
   }
   return {
     size: 400,
@@ -681,6 +897,7 @@ export function generateMap(seed = 20260101): MapData {
     streetCenters,
     playerSpawn,
     ammoCrates,
+    cars,
     basementFootprints: g.basementFootprints,
   };
 }

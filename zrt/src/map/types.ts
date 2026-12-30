@@ -24,6 +24,16 @@ export interface Surface {
   building: number;
 }
 
+export interface Car {
+  x: number;
+  z: number;
+  /** Heading: the car's long axis points along (sin yaw, cos yaw). */
+  yaw: number;
+  color: number;
+  /** True for kerb-parked cars, false for ones abandoned in the road. */
+  parked: boolean;
+}
+
 export interface Door {
   id: number;
   x: number;
@@ -135,6 +145,8 @@ export interface NavData {
   flag: Uint8Array;
   building: Int16Array;
   level: Int8Array;
+  /** Outdoor lane: 0 other, 1 road centre-line lattice (fleeing only), 2 footpath (where calm civilians walk). */
+  lane: Uint8Array;
   /** Flat adjacency per node: [to, door, cost, to, door, cost, ...]. */
   adj: number[][];
   count: number;
@@ -153,8 +165,10 @@ export interface MapData {
   nav: NavData;
   streetCenters: number[];
   playerSpawn: { x: number; z: number };
-  /** Ammo crates in a few buildings (walk over one to refill every weapon). */
-  ammoCrates: { x: number; y: number; z: number; building: number }[];
+  /** Ammo crates: in rooms of roughly every fourth building, plus a few outside (walk over one to refill every weapon). */
+  ammoCrates: { x: number; y: number; z: number; building: number; indoor: boolean; room: number }[];
+  /** Solid street cars (also present in `walls` as colliders). */
+  cars: Car[];
   /** Footprints where there is no terrain at y=0 (basement stairwell holes). */
   basementFootprints: { x0: number; x1: number; z0: number; z1: number }[];
 }
