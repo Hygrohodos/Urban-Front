@@ -4,6 +4,7 @@
  */
 import {
   BARRICADE_HOLD_SECONDS,
+  UNBARRICADE_HOLD_SECONDS,
   CIV_SPEED,
   DEFAULT_POPULATION,
   MAX_ACTORS,
@@ -195,8 +196,12 @@ export class Sim {
   reinforcementsCalled = 0;
   /** The 50%-infected minigun supply crate: set once per mission, null until then; `taken` once picked up. */
   minigunDrop: MinigunDrop | null = null;
+  /** Nearest door in reach (-1 = none) and whether holding BAR there would build or remove a barricade. */
   barricadeDoor = -1;
+  barricadeMode: "build" | "remove" | null = null;
+  /** 0..1 progress of the current hold (build takes 2.2 s, removal 1 s). */
   barricadeProgress = 0;
+  private barricadeLatch = false;
   lossReason = "";
   events: SimEvent[] = [];
   private rnd: () => number;
@@ -375,30 +380,42 @@ export class Sim {
         d.lastUse = this.time;
         d.shutHp = 0;
       }
-      if (dist < nd && d.barricadeHp <= 0) {
+      if (dist < nd) {
         nd = dist;
         nearest = di;
       }
     }
-    // Barricade: hold to build.
-    if (ctl.barricade && nearest >= 0) {
-      if (this.barricadeDoor !== nearest) {
-        this.barricadeDoor = nearest;
-        this.barricadeProgress = 0;
-      }
-      this.barricadeProgress += dt / BARRICADE_HOLD_SECONDS;
+    // Barricade: hold BAR to build one on the nearest door, or (if it is already barricaded) to take it down again.
+    if (!ctl.barricade) this.barricadeLatch = false;
+    const mode: "build" | "remove" | null = nearest < 0 ? null : this.map.doors[nearest].barricadeHp > 0 ? "remove" : "build";
+    if (this.barricadeDoor >= 0 && (this.barricadeDoor !== nearest || this.barricadeMode !== mode)) {
+      // Walked away or the door changed state: drop unfinished build progress.
+      const old = this.map.doors[this.barricadeDoor];
+      if (old.barricadeHp <= 0) old.barricadeProgress = 0;
+      this.barricadeProgress = 0;
+    }
+    this.barricadeDoor = nearest;
+    this.barricadeMode = mode;
+    if (ctl.barricade && mode && !this.barricadeLatch) {
       const d = this.map.doors[nearest];
-      d.openTarget = 0;
-      d.lastUse = this.time;
-      d.barricadeProgress = this.barricadeProgress;
+      this.barricadeProgress += dt / (mode === "build" ? BARRICADE_HOLD_SECONDS : UNBARRICADE_HOLD_SECONDS);
+      if (mode === "build") {
+        d.openTarget = 0;
+        d.lastUse = this.time;
+        d.barricadeProgress = this.barricadeProgress;
+      }
       if (this.barricadeProgress >= 1) {
-        this.crowd.setBarricade(nearest);
+        if (mode === "build") this.crowd.setBarricade(nearest);
+        else {
+          d.barricadeHp = 0;
+          d.barricadeProgress = 0;
+          d.lastUse = this.time;
+        }
         this.barricadeProgress = 0;
-        this.barricadeDoor = -1;
+        // Make the player release BAR before the next press does the opposite.
+        this.barricadeLatch = true;
       }
     } else {
-      if (this.barricadeDoor >= 0) this.map.doors[this.barricadeDoor].barricadeProgress = 0;
-      this.barricadeDoor = nearest >= 0 && !ctl.barricade ? nearest : -1;
       this.barricadeProgress = 0;
     }
     this.updateWeapons(dt, ctl);

@@ -20,6 +20,11 @@ export const NADE_CAP = 3;
 export const NADE_START = 3;
 export const GRAVITY = 24;
 
+/** ZRT starts every weapon with double Urban Front's reserve (rifle 30 + 300, not 30 + 150); the reserve caps double too. */
+export const AMMO_MULT = 2;
+export const startReserve = (id: WeaponId): number => WEAPONS[id].reserve * AMMO_MULT;
+export const maxReserve = (id: WeaponId): number => WEAPONS[id].maxReserve * AMMO_MULT;
+
 /** The squad's standard loadout: Urban Front's default rifle and sidearm, plus a shotgun for the room-to-room hunt. */
 export const LOADOUT: WeaponId[] = ["rifle", "shotgun", "sidearm"];
 
@@ -54,7 +59,7 @@ export const MINIGUN_SPEED_MULT = 0.6;
 
 export function makeGear(loadout: WeaponId[] = LOADOUT): Gear {
   return {
-    weapons: loadout.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: WEAPONS[id].reserve })),
+    weapons: loadout.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: startReserve(id) })),
     slot: 0,
     cooldown: 0,
     reload: 0,
@@ -114,7 +119,7 @@ export function resupply(g: Gear): void {
   for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
-    w.reserve = d.reserve;
+    w.reserve = startReserve(w.id);
   }
   g.grenades = Math.max(g.grenades, NADE_START);
   g.reload = 0;
@@ -125,7 +130,7 @@ export function crateRefill(g: Gear): void {
   for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
-    w.reserve = d.maxReserve;
+    w.reserve = maxReserve(w.id);
   }
   g.grenades = Math.min(NADE_CAP, g.grenades + 1);
   g.reload = 0;

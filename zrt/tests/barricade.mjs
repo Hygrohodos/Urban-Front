@@ -57,6 +57,44 @@ try {
   sim2.player.y = d2.y;
   for (let i = 0; i < 30 * 5 && d2.barricadeHp <= 0; i++) sim2.update(1 / 30, { mx: 0, mz: 0, jump: false, fire: false, barricade: true });
   check(d2.barricadeHp > 0, "holding barricade near a door completes a barricade");
+  check(sim2.barricadeMode === "remove" || sim2.barricadeMode === "build", "a candidate door is reported to the HUD");
+
+  // Keep the mission running (a far-away zombie, so the sim does not end as "won").
+  sim2.patientZeroSpawned = true;
+  sim2.crowd.spawnZombieAt(sim2.player.x > 0 ? -150 : 150, 0, 150);
+  // Un-barricade: keep holding BAR and nothing flips (must release first); a fresh ~1 s hold removes it; then rebuild.
+  const hold = { mx: 0, mz: 0, jump: false, fire: false, barricade: true };
+  const rel = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
+  for (let i = 0; i < 40; i++) sim2.update(1 / 30, hold);
+  check(d2.barricadeHp > 0, "still holding BAR after building does not immediately remove it");
+  sim2.update(1 / 30, rel);
+  check(sim2.barricadeMode === "remove", "once barricaded the HUD prompt switches to remove");
+  let removeTime = 0;
+  for (let i = 0; i < 30 * 3 && d2.barricadeHp > 0; i++) {
+    sim2.update(1 / 30, hold);
+    removeTime += 1 / 30;
+  }
+  check(d2.barricadeHp <= 0, "holding BAR at a barricaded door removes the barricade");
+  check(removeTime > 0.8 && removeTime < 1.3, `removal takes about 1 s (${removeTime.toFixed(2)} s)`);
+  check(d2.barricadeProgress === 0, "the planks are gone");
+  for (let i = 0; i < 30; i++) sim2.update(1 / 30, hold);
+  check(d2.barricadeHp <= 0, "holding on after removal does not rebuild by itself");
+  sim2.update(1 / 30, rel);
+  check(sim2.barricadeMode === "build", "prompt switches back to barricade");
+  // A short tap neither builds nor removes anything.
+  for (let i = 0; i < 10; i++) sim2.update(1 / 30, hold);
+  sim2.update(1 / 30, rel);
+  check(d2.barricadeHp <= 0 && sim2.barricadeProgress === 0, "releasing early cancels the build");
+  for (let i = 0; i < 30 * 5 && d2.barricadeHp <= 0; i++) sim2.update(1 / 30, hold);
+  check(d2.barricadeHp > 0, "barricade again after removing works");
+
+  // Zombies still bash a barricade the player built.
+  const hpBefore = d2.barricadeHp;
+  sim2.update(1 / 30, rel);
+  const zb = sim2.crowd.spawnZombieAt(d2.x + (d2.axis === 1 ? 1.2 : 0), d2.y, d2.z + (d2.axis === 0 ? 1.2 : 0));
+  sim2.crowd.edgeDoor[zb] = d2.id;
+  for (let i = 0; i < 90 && d2.barricadeHp >= hpBefore; i++) sim2.crowd.bash(zb, 1 / 30);
+  check(d2.barricadeHp < hpBefore, "zombies still damage a barricade");
 } finally {
   await t.server.close();
 }

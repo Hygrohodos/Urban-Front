@@ -51,7 +51,7 @@ try {
     const arm = { unlocked: [...A.PRIMARIES], loadout: id };
     const sim = new Sim({ difficulty: "medium", population: 60, seed: 3, map, loadout: A.loadoutWeapons(arm) });
     check(sim.gear.weapons.map((w) => w.id).join() === `${id},sidearm`, `spawns with ${id} + sidearm`);
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve), `${id}: full ammo at spawn`);
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve * 2), `${id}: full ammo at spawn (double reserve)`);
     sim.gear.weapons.forEach((w) => {
       w.mag = 0;
       w.reserve = 0;

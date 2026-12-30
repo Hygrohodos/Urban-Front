@@ -17,7 +17,7 @@ try {
     const g = gearMod.makeGear();
     const rifle = WEAPONS.rifle;
     check(gearMod.currentWeapon(g).id === "rifle", "starts with the service rifle");
-    check(gearMod.currentWeapon(g).mag === rifle.mag && gearMod.currentWeapon(g).reserve === rifle.reserve, "magazine and reserve match Urban Front's rifle");
+    check(gearMod.currentWeapon(g).mag === rifle.mag && gearMod.currentWeapon(g).reserve === rifle.reserve * 2, "magazine and reserve match Urban Front's rifle");
     let shots = 0;
     for (let i = 0; i < 100; i++) shots += gearMod.tickGear(g, 0.01, true).shots; // 1 s of held trigger
     const expected = (rifle.rpm / 60) | 0;
@@ -82,14 +82,14 @@ try {
     }
     check(landed, "reinforcement landed");
     const r = sim.gear.weapons[0];
-    check(r.mag === WEAPONS.rifle.mag && r.reserve === WEAPONS.rifle.reserve, "landing refills the rifle completely");
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve), "landing refills every weapon");
+    check(r.mag === WEAPONS.rifle.mag && r.reserve === WEAPONS.rifle.reserve * 2, "landing refills the rifle completely");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve * 2), "landing refills every weapon");
     check(sim.gear.grenades >= 3, "landing restores grenades");
   }
 
   // --- Ammo crates -------------------------------------------------------------------------------------------------------
   {
-    check(map.ammoCrates.length >= 4 && map.ammoCrates.length <= 12, `a few buildings hold ammo crates (${map.ammoCrates.length})`);
+    check(map.ammoCrates.length === 15, `12 indoor + 3 outdoor ammo crates (${map.ammoCrates.length})`);
     const sim = new Sim({ difficulty: "easy", population: 0, map, seed: 2, ghostPlayer: true });
     sim.patientZeroSpawned = true;
     sim.crowd.spawnZombieAt(150, 0, 150);
@@ -102,7 +102,7 @@ try {
     sim.player.z = c.z;
     sim.player.y = c.y;
     sim.update(1 / 60, idle);
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].maxReserve), "walking over a crate refills every weapon");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].maxReserve * 2), "walking over a crate refills every weapon");
     check(!sim.crateReady(0), "the crate is spent after a pickup");
   }
 

@@ -707,7 +707,15 @@ function updateHud(s: Sim): void {
   const cand = s.barricadeCandidate;
   const btn = $("btn-barricade");
   btn.classList.toggle("hidden", cand < 0);
-  if (cand >= 0) btn.textContent = s.barricadeProgress > 0 ? `${Math.round(s.barricadeProgress * 100)}%` : "BARRICADE";
+  const prompt = $("bar-prompt");
+  prompt.classList.toggle("hidden", cand < 0);
+  btn.classList.toggle("holding", cand >= 0 && s.barricadeProgress > 0);
+  btn.style.setProperty("--p", String(Math.min(1, s.barricadeProgress)));
+  if (cand >= 0) {
+    const remove = s.barricadeMode === "remove";
+    btn.textContent = remove ? "UNBAR" : "BAR";
+    prompt.textContent = remove ? "Hold BAR to remove barricade" : "Hold BAR to barricade";
+  }
   if (s.patientZeroSpawned && !lastPz) {
     lastPz = true;
     toast("Patient zero is loose. Eliminate every zombie.");
@@ -744,6 +752,13 @@ function drawMinimap(s: Sim, t: number): void {
     const r = 3.5 + Math.sin(t * 6) * 1.2;
     mctx.fillStyle = "#ffd23a";
     mctx.fillRect((md.x + 200) * sc - r, (md.z + 200) * sc - r, r * 2, r * 2);
+  }
+  // Ammo crates (Easy and Medium only): small green squares for the ones ready to use.
+  if (s.difficulty !== "hard") {
+    mctx.fillStyle = "#7bd45a";
+    map.ammoCrates.forEach((c, i) => {
+      if (s.crateReady(i)) mctx.fillRect((c.x + 200) * sc - 2, (c.z + 200) * sc - 2, 4, 4);
+    });
   }
   mctx.fillStyle = "#4da3ff";
   for (const b of s.bots) {
