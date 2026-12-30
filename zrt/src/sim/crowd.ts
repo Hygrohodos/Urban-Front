@@ -61,6 +61,8 @@ export interface SimEvent {
   weapon?: string;
   /** "hit" events: the shot was a zombie headshot. */
   head?: boolean;
+  /** "shot" events fired by a squad bot: its crowd slot (lets the renderer flash that soldier's muzzle). */
+  slot?: number;
 }
 
 export interface CrowdHooks {

@@ -102,7 +102,6 @@ function personMaterial(mode: number): THREE.MeshLambertMaterial {
 
 const CIV_COLORS = [0xd9534f, 0x4f8ad9, 0xe0b94a, 0x58b368, 0xb36bd1, 0xeeeeee, 0xe08a3c, 0x45b5b0];
 const ZOMBIE_COLORS = [0x6c5a4a, 0x55604a, 0x4a4f5c, 0x5e4a4a];
-const FRIEND_COLORS = [0x2f6df0, 0x2f9bf0, 0x2fc0f0, 0x6f8bf0, 0x2f50c0];
 
 export class PeopleView {
   readonly group = new THREE.Group();
@@ -136,7 +135,7 @@ export class PeopleView {
     };
     [this.civ, this.civAnim] = mk(0, capacity);
     [this.zom, this.zomAnim] = mk(1, capacity);
-    [this.fri, this.friAnim] = mk(2, 8);
+    [this.fri, this.friAnim] = mk(2, 2); // the player's third-person body only
 
     // Helicopters (up to 4) and fast ropes.
     for (let i = 0; i < 4; i++) {
@@ -227,11 +226,7 @@ export class PeopleView {
       this.col.setHex(0x3a8f4a);
       this.writeInstance(this.fri, this.friAnim, nf++, p.x, p.y, p.z, p.yaw + Math.PI, 1, p.phase, Math.min(1, p.speed / 4), this.col);
     }
-    sim.bots.forEach((b, bi) => {
-      if ((!b.alive && !b.roping) || nf >= 8) return;
-      this.col.setHex(FRIEND_COLORS[bi % FRIEND_COLORS.length]);
-      this.writeInstance(this.fri, this.friAnim, nf++, b.x, b.y, b.z, b.yaw, 1, b.phase, Math.min(1, b.speed / 4), this.col);
-    });
+    // Squad bots are NOT drawn here: render/squad.ts draws them with Urban Front's soldier model.
     this.fri.count = nf;
     for (const m of [this.civ, this.zom, this.fri]) {
       m.instanceMatrix.needsUpdate = true;

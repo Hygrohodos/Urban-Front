@@ -864,7 +864,7 @@ export class Sim {
           b.fireCd = 0.4;
           const spread = mode === "follow" ? 0.05 : mode === "tactical" ? 0.03 : 0.015;
           this.shoot(bx, by + 1.5, bz, dx / l, dy / l, dz / l, spread, false, BOT_DAMAGE, WEAPONS.rifle.range);
-          this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz });
+          this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz, slot: b.slot });
           this.crowd.hearNoise(bx, by, bz, 30);
         }
       }

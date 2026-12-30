@@ -3,6 +3,7 @@ import { DEFAULT_POPULATION, MAX_ACTORS, RULES, minimapShowsZombies, STRESS_MAX,
 import { generateMap } from "./map/gen";
 import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
+import { SquadView } from "./render/squad";
 import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
 import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
@@ -46,6 +47,8 @@ const city = new CityView(map);
 scene.add(city.group);
 const people = new PeopleView(MAX_ACTORS);
 scene.add(people.group);
+const squad = new SquadView();
+scene.add(squad.group);
 const audio = new ZrtAudio();
 
 // First-person viewmodel: Urban Front's procedural gun designs (src/guns.ts), one group per weapon, child of the camera.
@@ -1021,6 +1024,8 @@ function frame(now: number): void {
   city.updateDoors();
   city.updateDetail(p.x, p.z, qp.detailRadius);
   people.update(sim, camera.position.x, camera.position.z, qp.peopleRadius, !thirdPerson, dt);
+  for (const e of events) if (e.type === "shot" && e.slot !== undefined) squad.fired(e.slot);
+  squad.update(sim, dt);
   renderer.render(scene, camera);
   hudT += dt;
   if (hudT > 0.1) {
