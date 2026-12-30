@@ -77,7 +77,7 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     zombieSight: [8, 5],
     zombieChaseLose: 14,
     zombieLurk: { chance: 0.9, min: 60, max: 180 },
-    hideTime: [60, 120],
+    hideTime: [30, 65],
     shutDoorHp: 12,
     squad: "follow",
     blurb: "All zombies pinged. 10 dmg/bite. Civilians flee early and hide.",

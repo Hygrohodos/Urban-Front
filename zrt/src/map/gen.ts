@@ -63,6 +63,8 @@ class Gen {
   nlevel: number[] = [];
   nlane: number[] = [];
   adj: number[][] = [];
+  /** Ground-floor doors on the left / right / back walls (the front door is handled separately). */
+  sideDoors: { building: number; door: number; node: number; ox: number; oz: number; nx: number; nz: number }[] = [];
 
   node(x: number, y: number, z: number, flag: number, b: number, level: number): number {
     this.nx.push(x);
@@ -100,6 +102,7 @@ function genBuilding(
   floors: number,
   basement: boolean,
   facade: number,
+  open: (x: number, z: number) => boolean,
 ): void {
   const T = WALL_T;
   const H = LEVEL_H;
@@ -224,6 +227,18 @@ function genBuilding(
   const BL_V0 = 23.3;
   const blDoorV = (23.15 + S) / 2;
 
+  // One entrance per exterior side that faces open ground: left/right doors open onto the ends of the corridor, the
+  // back door onto the back room that contains the middle of the rear wall. A side that is flush against another
+  // building or the map edge gets none.
+  const SIDE_V = 16.0;
+  const backRoom = [0, 1, 2].find((i) => S / 2 < brEdges[i + 1]) ?? 1;
+  const backC = (brEdges[backRoom] + brEdges[backRoom + 1]) / 2;
+  const sideOpen = {
+    left: open(...m(-3, SIDE_V)),
+    right: open(...m(S + 3, SIDE_V)),
+    back: open(...m(backC, S + 3)),
+  };
+
   const levelY = (k: number): number => k * H;
   const stairA: number[] = []; // landing node A per level
   const stairB: number[] = [];
@@ -248,9 +263,10 @@ function genBuilding(
 
     // Exterior walls.
     hWall(T / 2, 0, S, y, y1, k === 0 ? [{ c: S / 2, w: 1.8, door: true }] : [], lvlPart, facade);
-    hWall(S - T / 2, 0, S, y, y1, [], lvlPart, facade);
-    vWall(T / 2, T, S - T, y, y1, [], lvlPart, facade);
-    vWall(S - T / 2, T, S - T, y, y1, [], lvlPart, facade);
+    const sg = (on: boolean, c: number, w: number): Gap[] => (k === 0 && on ? [{ c, w, door: true }] : []);
+    hWall(S - T / 2, 0, S, y, y1, sg(sideOpen.back, backC, 1.4), lvlPart, facade);
+    vWall(T / 2, T, S - T, y, y1, sg(sideOpen.left, SIDE_V, 1.5), lvlPart, facade);
+    vWall(S - T / 2, T, S - T, y, y1, sg(sideOpen.right, SIDE_V, 1.5), lvlPart, facade);
 
     // Floor slab at this level (basement floor, or ground slab with a stair hole).
     const hole = k > kmin;
@@ -391,6 +407,38 @@ function genBuilding(
       g.link(b2, br1Node);
       const bl = rows[rows.length - 1];
       prop(bl.u0 + 1.4, bl.v1 - 1.4, 1.8, 0.9, 0.9, y, propColor[bl.type] ?? 0x888888, "inner");
+    }
+    // Back door (into the back room that contains the middle of the rear wall).
+    if (k === 0 && sideOpen.back) {
+      const did = mkDoor(backC, S - T / 2, true, k, y, 1.4, false);
+      const inn = nd(backC, S - 1.3, y, 2, k);
+      const out = nd(backC, S + 1.2, y, 2, k);
+      g.doors[did].nodeA = out;
+      g.doors[did].nodeB = inn;
+      g.link(out, inn, did);
+      g.link(inn, roomNodes[5 + backRoom]);
+      const [ox, oz] = m(backC, S + 1.2);
+      const [dx, dz] = m(backC, S - T / 2);
+      g.sideDoors.push({ building: id, door: did, node: out, ox, oz, nx: Math.sign(ox - dx), nz: Math.sign(oz - dz) });
+    }
+    // Left / right doors onto the two ends of the corridor.
+    if (k === 0) {
+      for (const [on, u, cu, uIn, uOut] of [
+        [sideOpen.left, T / 2, SHAFT_C, 1.3, -1.2],
+        [sideOpen.right, S - T / 2, S - 1.5, S - 1.3, S + 1.2],
+      ] as [boolean, number, number, number, number][]) {
+        if (!on) continue;
+        const did = mkDoor(u, SIDE_V, false, k, y, 1.5, false);
+        const inn = nd(uIn, SIDE_V, y, 2, k);
+        const out = nd(uOut, SIDE_V, y, 2, k);
+        g.doors[did].nodeA = out;
+        g.doors[did].nodeB = inn;
+        g.link(out, inn, did);
+        g.link(inn, corrNode(cu));
+        const [ox, oz] = m(uOut, SIDE_V);
+        const [dx, dz] = m(u, SIDE_V);
+        g.sideDoors.push({ building: id, door: did, node: out, ox, oz, nx: Math.sign(ox - dx), nz: Math.sign(oz - dz) });
+      }
     }
     // Stairwell room + door.
     {
@@ -578,13 +626,22 @@ export function generateMap(seed = 20260101): MapData {
     }
   }
   /** Link a node to its nearest footpath nodes (so calm walkers can reach it without touching the road). */
-  const linkToFoot = (n: number, maxD: number, sameSide = false): void => {
+  const linkToFoot = (n: number, maxD: number, sameSide: boolean | "x" | "z" = false): void => {
     const near = walkNodes
       .filter((w) => w !== n)
       .map((w) => ({ w, d: Math.hypot(g.nx[w] - g.nx[n], g.nz[w] - g.nz[n]) }))
       .filter((o) => o.d < maxD)
       // Kerb nodes only join the pavement on their own side of the street (no mid-block crossings).
-      .filter((o) => !sameSide || Math.min(Math.abs(g.nx[o.w] - g.nx[n]), Math.abs(g.nz[o.w] - g.nz[n])) < 1.6)
+      // ("x" / "z" name the street's normal axis: only pavement within 1.6 m of that coordinate counts as the same side.)
+      .filter(
+        (o) =>
+          !sameSide ||
+          (sameSide === "x"
+            ? Math.abs(g.nx[o.w] - g.nx[n])
+            : sameSide === "z"
+              ? Math.abs(g.nz[o.w] - g.nz[n])
+              : Math.min(Math.abs(g.nx[o.w] - g.nx[n]), Math.abs(g.nz[o.w] - g.nz[n]))) < 1.6,
+      )
       .sort((a, b) => a.d - b.d)
       .slice(0, 2);
     for (const o of near) g.link(n, o.w);
@@ -669,7 +726,9 @@ export function generateMap(seed = 20260101): MapData {
           const floors = 2 + Math.floor(rnd() * 4);
           const basement = rnd() < 0.45;
           const facade = FACADES[Math.floor(rnd() * FACADES.length)];
-          genBuilding(g, bid, x0, z0, S, facing, type, floors, basement, facade);
+          genBuilding(g, bid, x0, z0, S, facing, type, floors, basement, facade, (px, pz) =>
+            Math.abs(px) < 198 && Math.abs(pz) < 198 && !g.buildings.some((o) => px > o.x0 - 0.5 && px < o.x1 + 0.5 && pz > o.z0 - 0.5 && pz < o.z1 + 0.5),
+          );
           const b = g.buildings[bid];
           pending.push({ frontNode: b.frontNode, building: bid, facing, bx0, bz0, bx1, bz1 });
           bid++;
@@ -701,10 +760,78 @@ export function generateMap(seed = 20260101): MapData {
     const curb = g.node(cx, 0, cz, 0, -1, 0);
     g.nlane[curb] = 2;
     g.link(p.frontNode, curb);
-    linkToFoot(curb, 30, true);
+    linkToFoot(curb, 30, p.facing < 2 ? "z" : "x");
     for (const s of street) g.link(curb, s);
   }
   void nearestLat;
+
+  // Side / back doors. Doors facing a street join the kerb exactly like the front doors; doors facing the alley that
+  // runs through the middle of the block join the alley's centre line, which opens onto the street at all four ends.
+  type Alley = { v: [number, number][]; h: [number, number][]; cx: number; cz: number };
+  const alleys = new Map<string, Alley>();
+  const alleyOf = (bx0: number, bz0: number): Alley => {
+    const key = bx0 + "," + bz0;
+    let a = alleys.get(key);
+    if (!a) {
+      const cx = bx0 + BLOCK / 2;
+      const cz = bz0 + BLOCK / 2;
+      const mk = (x: number, z: number): number => {
+        const n = g.node(x, 0, z, 0, -1, 0);
+        g.nlane[n] = 2;
+        return n;
+      };
+      const c = mk(cx, cz);
+      const al: Alley = { v: [[cz, c]], h: [[cx, c]], cx, cz };
+      const ends: [number, number, 0 | 1, number, "v" | "h", number][] = [
+        [cx, bz0 - 1, 0, bz0 - 8, "v", bz0 - 1],
+        [cx, bz0 + BLOCK + 1, 0, bz0 + BLOCK + 8, "v", bz0 + BLOCK + 1],
+        [bx0 - 1, cz, 1, bx0 - 8, "h", bx0 - 1],
+        [bx0 + BLOCK + 1, cz, 1, bx0 + BLOCK + 8, "h", bx0 + BLOCK + 1],
+      ];
+      for (const [ex, ez, axis, sc, line, coord] of ends) {
+        const e = mk(ex, ez);
+        linkToFoot(e, 30, axis === 0 ? "z" : "x");
+        for (const sn of onStreet(axis, sc, axis === 0 ? ex : ez)) g.link(e, sn);
+        al[line].push([coord, e]);
+      }
+      alleys.set(key, al);
+      a = al;
+    }
+    return a;
+  };
+  for (const sd of g.sideDoors) {
+    const b = g.buildings[sd.building];
+    const bi = Math.floor((b.x0 + b.size / 2 - ORIGIN) / PITCH);
+    const bj = Math.floor((b.z0 + b.size / 2 - ORIGIN) / PITCH);
+    const bx0 = ORIGIN + PITCH * bi;
+    const bz0 = ORIGIN + PITCH * bj;
+    const edge = sd.nx > 0 ? bx0 + BLOCK : sd.nx < 0 ? bx0 : sd.nz > 0 ? bz0 + BLOCK : bz0;
+    const dist = Math.abs((sd.nx !== 0 ? sd.ox : sd.oz) - edge);
+    if (dist < 4) {
+      // Street side: kerb node 1 m beyond the block edge.
+      const cx = sd.nx !== 0 ? edge + sd.nx : sd.ox;
+      const cz = sd.nz !== 0 ? edge + sd.nz : sd.oz;
+      const curb = g.node(cx, 0, cz, 0, -1, 0);
+      g.nlane[curb] = 2;
+      g.link(sd.node, curb);
+      linkToFoot(curb, 30, sd.nx !== 0 ? "x" : "z");
+      const street = sd.nx !== 0 ? onStreet(1, edge + sd.nx * 8, sd.oz) : onStreet(0, edge + sd.nz * 8, sd.ox);
+      for (const sn of street) g.link(curb, sn);
+    } else {
+      const al = alleyOf(bx0, bz0);
+      const line = sd.nx !== 0 ? al.v : al.h;
+      const n = g.node(sd.nx !== 0 ? al.cx : sd.ox, 0, sd.nx !== 0 ? sd.oz : al.cz, 0, -1, 0);
+      g.nlane[n] = 2;
+      g.link(sd.node, n);
+      line.push([sd.nx !== 0 ? sd.oz : sd.ox, n]);
+    }
+  }
+  for (const al of alleys.values()) {
+    for (const line of [al.v, al.h]) {
+      line.sort((p, q) => p[0] - q[0]);
+      for (let i = 0; i + 1 < line.length; i++) if (line[i][0] !== line[i + 1][0]) g.link(line[i][1], line[i + 1][1]);
+    }
+  }
 
   const nav: NavData = {
     x: Float32Array.from(g.nx),

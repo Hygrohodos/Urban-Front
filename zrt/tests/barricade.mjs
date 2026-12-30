@@ -15,10 +15,17 @@ try {
   const lobby = map.rooms.find((r) => r.building === b.id && r.type === "lobby" && r.level === 0);
   const nav = sim.nav;
   const door = map.doors[b.frontDoor];
+  // Buildings now have an entrance on every open side: sealing one means barricading all of them.
+  const exterior = map.doors.filter(
+    (d) => d.building === b.id && d.level === 0 && d.y === 0 && (Math.abs(d.x - b.x0) < 0.4 || Math.abs(d.x - b.x1) < 0.4 || Math.abs(d.z - b.z0) < 0.4 || Math.abs(d.z - b.z1) < 0.4),
+  );
+  check(exterior.length >= 2, `building has several exterior doors (${exterior.length})`);
 
   check(nav.findPath(b.frontNode, lobby.node, false) !== null, "civilians can reach the lobby through an open door");
   sim.crowd.setBarricade(door.id);
   check(door.barricadeHp > 0, "barricade applied");
+  check(nav.findPath(b.frontNode, lobby.node, false) !== null, "one barricaded door does not seal a building with other entrances");
+  for (const d of exterior) if (d.barricadeHp <= 0) sim.crowd.setBarricade(d.id);
   check(nav.findPath(b.frontNode, lobby.node, false) === null, "civilians cannot path through a barricaded front door (the building is sealed)");
   check(nav.findPath(b.frontNode, lobby.node, true) !== null, "zombies still plan a route through it (they bash)");
 
@@ -38,7 +45,7 @@ try {
   for (let i = 0; i < 60 * 40 && inside < 0; i++) {
     time += 1 / 30;
     sim.update(1 / 30, { mx: 0, mz: 0, jump: false, fire: false, barricade: false });
-    if (brokeAt < 0 && door.barricadeHp <= 0) brokeAt = time;
+    if (brokeAt < 0 && exterior.some((d) => d.barricadeHp <= 0)) brokeAt = time;
     const dx = c.x[z] - map.nav.x[lobby.node];
     const dz = c.z[z] - map.nav.z[lobby.node];
     if (c.kind[z] === KIND_ZOMBIE && Math.hypot(dx, dz) < 1.5) inside = time;
