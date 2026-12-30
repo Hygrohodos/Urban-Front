@@ -1086,6 +1086,7 @@ export class Game {
       weapons: this.weapons.map((w) => ({ id: w.id, mag: w.mag, reserve: w.reserve })),
       coins: this.save.coins,
       weapon: this.weapons[this.slot]?.id,
+      slot: this.slot,
       ended: this.ended,
       stats: this.stats,
       aiDuel: this.aiDuel,
@@ -2117,6 +2118,7 @@ export class Game {
       });
     };
     tap("btn-reload", () => this.reload());
+    tap("btn-swap", () => this.swapWeapon());
     // View toggle sits in the HUD tools row, clear of the joystick zones. Touch and pointer both bind, de-duplicated.
     let lastViewTap = 0;
     const viewTap = (e: Event) => {
@@ -7366,6 +7368,14 @@ export class Game {
     this.replayShots.push({ t: this.time, ax: a.x, ay: a.y, az: a.z, bx: b.x, by: b.y, bz: b.z, color });
   }
 
+  /** Touch SWAP: cycle to the next weapon slot (primary, pistol, third slot, back to primary). Locked while the Minigun is held. */
+  swapWeapon(): void {
+    if (this.hasMinigun() || this.weapons.length < 2) return;
+    if (!this.player?.alive || this.spectator() || this.mannedTurret || this.mannedMortar) return;
+    this.slot = (this.slot + 1) % this.weapons.length;
+    this.player.reload = 0;
+  }
+
   private reload(): void {
     const weapon = this.currentWeapon();
     const def = WEAPONS[weapon.id];
@@ -8217,6 +8227,10 @@ export class Game {
       const frac = Math.max(0, Math.min(1, 1 - this.player.reload / Math.max(0.2, def.reload)));
       ($("reload-arc") as unknown as SVGElement).style.strokeDashoffset = String(175.93 * (1 - frac));
     }
+    const swapBtn = $("btn-swap");
+    const nextWeapon = this.weapons.length > 1 ? this.weapons[(this.slot + 1) % this.weapons.length] : undefined;
+    swapBtn.textContent = nextWeapon ? WEAPONS[nextWeapon.id].name.toUpperCase().slice(0, 7) : "SWAP";
+    swapBtn.classList.toggle("disabled", this.hasMinigun() || !nextWeapon);
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
     $("match-clock").textContent = this.clockText();

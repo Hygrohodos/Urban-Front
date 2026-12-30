@@ -311,7 +311,7 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 .feed-row.red { border-left-color: var(--red); }
 .feed-row.fade { opacity: 0; }
 
-.touch-btn.ads, .touch-btn.fire, .touch-btn.jump, .touch-btn.crouch, .touch-btn.fire-left { position: absolute; }
+.touch-btn.swap, .touch-btn.ads, .touch-btn.fire, .touch-btn.jump, .touch-btn.crouch, .touch-btn.fire-left { position: absolute; }
 
 .touch { position: absolute; inset: 0; pointer-events: none; touch-action: none; -webkit-user-select: none; user-select: none; }
 .touch > *, .stick-zone, .aim-zone, .touch-btn {
@@ -533,6 +533,8 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
 .aim-cluster { right: calc(10px + var(--safe-right)); left: auto; bottom: calc(178px + var(--safe-bottom)); }
 .touch-btn.reload { width: 58px; height: 36px; }
 .touch-btn.grenade { position: absolute; right: calc(76px + var(--safe-right)); left: auto; bottom: calc(178px + var(--safe-bottom)); width: 58px; height: 36px; }
+.touch-btn.swap { right: calc(142px + var(--safe-right)); bottom: calc(178px + var(--safe-bottom)); width: 58px; height: 36px; font-size: 11px; }
+.touch-btn.swap.disabled { opacity: 0.35; pointer-events: none; }
 .vitals { width: min(180px, 42vw); bottom: calc(226px + var(--safe-bottom)); }
 .action-btn { bottom: calc(272px + var(--safe-bottom)); }
 
@@ -553,6 +555,7 @@ h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: 0.08em; text-transform: 
   .aim-cluster { right: calc(10px + var(--safe-right)); left: auto; bottom: calc(162px + var(--safe-bottom)); }
   .touch-btn.reload { width: 56px; height: 34px; }
   .touch-btn.grenade { right: calc(74px + var(--safe-right)); left: auto; bottom: calc(162px + var(--safe-bottom)); width: 56px; height: 34px; }
+  .touch-btn.swap { right: calc(138px + var(--safe-right)); bottom: calc(162px + var(--safe-bottom)); width: 56px; height: 34px; }
   .vitals { width: min(180px, 30vw); bottom: calc(5px + var(--safe-bottom)); padding: 3px 6px 2px; }
   .action-btn { bottom: calc(58px + var(--safe-bottom)); min-height: 38px; }
 }
