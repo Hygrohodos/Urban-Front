@@ -10,6 +10,7 @@ import { KIND_ZOMBIE } from "./sim/crowd";
 import { currentWeapon } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
 import { WEAPONS } from "../../src/data";
+import { PRIMARIES, buyWeapon, equipWeapon, loadArmory, loadoutWeapons, saveArmory, statBars } from "./armory";
 import { gunSpec } from "../../src/guns";
 import type { WeaponId } from "../../src/types";
 
@@ -21,6 +22,7 @@ declare global {
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const settings = loadSettings();
+const armory = loadArmory();
 // Phones: any of coarse pointer, ontouchstart or maxTouchPoints counts (some Android browsers report (pointer: coarse) false).
 const touch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || (navigator.maxTouchPoints ?? 0) > 0;
 document.documentElement.classList.toggle("touch-device", touch);
@@ -161,7 +163,7 @@ function show(id: string, on: boolean): void {
 
 function startGame(): void {
   const pop = settings.stress ? settings.population : 300 + Math.floor(Math.random() * 201);
-  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map });
+  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map, loadout: loadoutWeapons(armory) });
   sim.player.yaw = Math.random() * Math.PI * 2;
   city.updateDoors(true);
   running = true;
@@ -223,6 +225,61 @@ function refreshSettings(): void {
   $("pop-row").classList.toggle("hidden", !settings.stress);
 }
 
+function renderArmory(): void {
+  $("armory-coins").textContent = String(settings.coins);
+  const list = $("weapon-list");
+  list.innerHTML = "";
+  for (const id of PRIMARIES) {
+    const def = WEAPONS[id];
+    const owned = armory.unlocked.includes(id);
+    const row = document.createElement("div");
+    row.className = `shop-row${armory.loadout === id ? " selected" : ""}`;
+    const bars = statBars(id)
+      .map((b) => `<span class="stat"><em>${b.label}</em><i><b style="width:${Math.round(b.v * 100)}%"></b></i></span>`)
+      .join("");
+    row.innerHTML = `<div><strong>${def.name}</strong><p>${owned ? "Unlocked" : `${def.unlockCost} coins`} · ${def.damage}${def.pellets > 1 ? `x${def.pellets}` : ""} dmg · ${def.mag} mag</p><div class="stats">${bars}</div></div>`;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.type = "button";
+    btn.dataset.weapon = id;
+    if (!owned) {
+      btn.textContent = "Unlock";
+      btn.disabled = settings.coins < def.unlockCost;
+      btn.addEventListener("click", () => {
+        if (buyWeapon(settings, armory, id)) {
+          saveSettings(settings);
+          saveArmory(armory);
+          renderArmory();
+        }
+      });
+    } else {
+      btn.textContent = armory.loadout === id ? "Equipped" : "Equip";
+      btn.disabled = armory.loadout === id;
+      btn.addEventListener("click", () => {
+        if (equipWeapon(armory, id)) {
+          saveArmory(armory);
+          renderArmory();
+        }
+      });
+    }
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+$("btn-armory").addEventListener("click", () => {
+  renderArmory();
+  show("menu", false);
+  show("armory", true);
+});
+$("btn-armory-back").addEventListener("click", () => {
+  show("armory", false);
+  show("menu", true);
+  refreshMenu();
+});
+$("btn-armory-deploy").addEventListener("click", () => {
+  show("armory", false);
+  startGame();
+});
 $("btn-play").addEventListener("click", startGame);
 $("btn-settings").addEventListener("click", () => {
   refreshSettings();

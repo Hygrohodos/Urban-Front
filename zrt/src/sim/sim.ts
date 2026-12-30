@@ -24,6 +24,7 @@ import type { MapData } from "../map/types";
 import { World } from "../map/world";
 import { mulberry32 } from "../rng";
 import { WEAPONS } from "../../../src/data";
+import type { WeaponId } from "../../../src/types";
 import { Crowd, KIND_CIV, KIND_ZOMBIE, type Human, type SimEvent } from "./crowd";
 import {
   GRAVITY,
@@ -134,6 +135,8 @@ export interface SimOptions {
   map?: MapData;
   /** Test hook: zombies cannot see or bite the player, so a passive-player run measures the outbreak alone. */
   ghostPlayer?: boolean;
+  /** Weapons the player spawns with (Armory loadout). Defaults to rifle, shotgun, sidearm. */
+  loadout?: WeaponId[];
 }
 
 /** Stand-in for the player when `ghostPlayer` is set: never a valid target. */
@@ -180,6 +183,7 @@ export class Sim {
   constructor(opts: SimOptions) {
     this.difficulty = opts.difficulty;
     this.ghostPlayer = !!opts.ghostPlayer;
+    if (opts.loadout?.length) this.gear = makeGear(opts.loadout);
     this.population = Math.max(0, Math.min(MAX_ACTORS - 8, opts.population ?? DEFAULT_POPULATION));
     const seed = opts.seed ?? 1;
     this.rnd = mulberry32(seed * 7919 + 13);

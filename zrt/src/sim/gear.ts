@@ -44,9 +44,9 @@ export interface Gear {
   trigger: boolean;
 }
 
-export function makeGear(): Gear {
+export function makeGear(loadout: WeaponId[] = LOADOUT): Gear {
   return {
-    weapons: LOADOUT.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: WEAPONS[id].reserve })),
+    weapons: loadout.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: WEAPONS[id].reserve })),
     slot: 0,
     cooldown: 0,
     reload: 0,

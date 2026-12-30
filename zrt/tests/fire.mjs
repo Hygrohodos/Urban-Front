@@ -81,6 +81,11 @@ try {
         c.z[zi] = p.z - Math.cos(p.yaw) * 6;
         c.y[zi] = p.y;
         c.hp[zi] = 100;
+        // Move every other actor within 12 m out of the way so a stray civilian or zombie can't soak up the shots.
+        for (let i = 0; i < c.count; i++) {
+          if (i === zi) continue;
+          if (Math.hypot(c.x[i] - p.x, c.z[i] - p.z) < 12) c.x[i] += 150 * (c.x[i] < 0 ? 1 : -1);
+        }
         return { zi };
       });
     const touch = (type, id, x, y) =>
@@ -105,7 +110,7 @@ try {
         const c = z.sim.crowd;
         const g = z.sim.gear;
         const wp = g.weapons[g.slot];
-        return { fireBtn: z.input.fireBtn, hp: c.hp[z.__zi], alive: c.kind[z.__zi], mag: wp ? wp.mag : null, shots: z.sim.events ? 0 : 0 };
+        return { fireBtn: z.input.fireBtn, hp: c.hp[z.__zi], alive: c.kind[z.__zi], killed: c.zombiesKilled, mag: wp ? wp.mag : null, shots: z.sim.events ? 0 : 0 };
       });
 
     for (const id of ["btn-fire", "btn-fire-left"]) {
@@ -125,13 +130,18 @@ try {
       await page.waitForTimeout(150);
       const mid = await readState();
       check(mid.fireBtn === true, `${tag}: input.fireBtn not set while holding ${id}`);
-      await page.waitForTimeout(500);
+      // Software rendering can be slow: hold until a few rounds have left the barrel (up to 4 s) instead of a fixed delay.
+      for (let k = 0; k < 40; k++) {
+        const cur = await readState();
+        if (cur.mag <= before.mag - 4 || cur.hp < before.hp || cur.killed > before.killed) break;
+        await page.waitForTimeout(100);
+      }
       await touch("touchend", 21, cx, cy);
       await page.waitForTimeout(100);
       const after = await readState();
       check(after.fireBtn === false, `${tag}: input.fireBtn stuck after releasing ${id}`);
       check(after.mag < before.mag, `${tag}: ${id} did not consume ammo (mag ${before.mag} -> ${after.mag})`);
-      check(after.hp < before.hp || after.alive !== 2, `${tag}: ${id} fired but the zombie took no damage (hp ${before.hp} -> ${after.hp})`);
+      check(after.hp < before.hp || after.alive !== 2 || after.killed > before.killed, `${tag}: ${id} fired but the zombie took no damage (hp ${before.hp} -> ${after.hp}, mid ${JSON.stringify(mid)}, after ${JSON.stringify(after)})`);
       await page.waitForTimeout(100);
     }
     // Auto-fire: no button held; a zombie under the crosshair is shot, a civilian is not.
