@@ -703,7 +703,7 @@ function updateHud(s: Sim): void {
   const def = WEAPONS[w.id];
   $("ammo-gun").textContent = s.gear.reload > 0 ? "RELOADING" : def.name.toUpperCase().slice(0, 12);
   $("ammo-mag").textContent = String(w.mag);
-  $("ammo-res").textContent = w.id === "minigun" ? "belt" : String(w.reserve);
+  $("ammo-res").textContent = w.id === "minigun" ? "belt" : Number.isFinite(w.reserve) ? String(w.reserve) : "∞";
   $("btn-crouch").classList.toggle("disabled", !!s.gear.saved);
   $("ammo-nade").textContent = String(s.gear.grenades);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));

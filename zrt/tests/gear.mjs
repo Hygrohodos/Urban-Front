@@ -71,7 +71,7 @@ try {
     sim.crowd.spawnZombieAt(150, 0, 150);
     for (const w of sim.gear.weapons) {
       w.mag = 1;
-      w.reserve = 0;
+      if (w.id !== "sidearm") w.reserve = 0;
     }
     sim.gear.grenades = 0;
     sim.crowd.everInfected = 3; // 30% of 10 -> one reinforcement
@@ -83,7 +83,7 @@ try {
     check(landed, "reinforcement landed");
     const r = sim.gear.weapons[0];
     check(r.mag === WEAPONS.rifle.mag && r.reserve === WEAPONS.rifle.reserve * 2, "landing refills the rifle completely");
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve * 2), "landing refills every weapon");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].reserve * 2)), "landing refills every weapon");
     check(sim.gear.grenades >= 3, "landing restores grenades");
   }
 
@@ -96,13 +96,13 @@ try {
     const c = map.ammoCrates[0];
     for (const w of sim.gear.weapons) {
       w.mag = 0;
-      w.reserve = 0;
+      if (w.id !== "sidearm") w.reserve = 0;
     }
     sim.player.x = c.x;
     sim.player.z = c.z;
     sim.player.y = c.y;
     sim.update(1 / 60, idle);
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].maxReserve * 2), "walking over a crate refills every weapon");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].maxReserve * 2)), "walking over a crate refills every weapon");
     check(!sim.crateReady(0), "the crate is spent after a pickup");
   }
 

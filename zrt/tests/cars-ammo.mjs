@@ -22,21 +22,21 @@ try {
     for (const id of A.PRIMARIES) {
       const gear = G.makeGear([id, "sidearm"]);
       check(
-        gear.weapons.every((w) => w.reserve === WEAPONS[w.id].reserve * 2),
+        gear.weapons.every((w) => w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].reserve * 2)),
         `${id} + sidearm start with double reserve`,
       );
     }
     const side = G.makeGear(["sidearm"]).weapons[0];
-    check(side.reserve === WEAPONS.sidearm.reserve * 2, "sidearm reserve doubled");
+    check(side.reserve === Infinity, "sidearm reserve is unlimited");
     // Resupply refills to the new, higher maximums.
     for (const w of g.weapons) {
       w.mag = 0;
-      w.reserve = 0;
+      if (w.id !== "sidearm") w.reserve = 0;
     }
     G.resupply(g);
-    check(g.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve * 2), "resupply refills to the doubled reserve");
+    check(g.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].reserve * 2)), "resupply refills to the doubled reserve");
     G.crateRefill(g);
-    check(g.weapons.every((w) => w.reserve === WEAPONS[w.id].maxReserve * 2), "a crate refills to the doubled cap");
+    check(g.weapons.every((w) => w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].maxReserve * 2)), "a crate refills to the doubled cap");
   }
 
   // --- Crates: 12 in rooms (apartment / office / shop backroom), 3 outside, respawn after 60 s --------------------------------
@@ -74,7 +74,7 @@ try {
     const empty = () =>
       sim.gear.weapons.forEach((w) => {
         w.mag = 0;
-        w.reserve = 0;
+        if (w.id !== "sidearm") w.reserve = 0;
       });
     const step = (secs) => {
       for (let k = 0; k < secs * 20; k++) sim.update(0.05, idle);
@@ -85,7 +85,7 @@ try {
     sim.player.y = c.y;
     sim.update(0.1, idle);
     check(
-      sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].maxReserve * 2),
+      sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].maxReserve * 2)),
       "an outdoor crate refills every equipped weapon",
     );
     check(!sim.crateReady(i), "crate is spent after pickup");

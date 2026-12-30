@@ -22,8 +22,11 @@ export const GRAVITY = 24;
 
 /** ZRT starts every weapon with double Urban Front's reserve (rifle 30 + 300, not 30 + 150); the reserve caps double too. */
 export const AMMO_MULT = 2;
-export const startReserve = (id: WeaponId): number => WEAPONS[id].reserve * AMMO_MULT;
-export const maxReserve = (id: WeaponId): number => WEAPONS[id].maxReserve * AMMO_MULT;
+/** The Service Pistol is the free secondary in every loadout, with an unlimited reserve (reloads never use it up). */
+export const SIDEARM_ID: WeaponId = "sidearm";
+export const isUnlimited = (id: WeaponId): boolean => id === SIDEARM_ID;
+export const startReserve = (id: WeaponId): number => (isUnlimited(id) ? Infinity : WEAPONS[id].reserve * AMMO_MULT);
+export const maxReserve = (id: WeaponId): number => (isUnlimited(id) ? Infinity : WEAPONS[id].maxReserve * AMMO_MULT);
 
 /** The squad's standard loadout: Urban Front's default rifle and sidearm, plus a shotgun for the room-to-room hunt. */
 export const LOADOUT: WeaponId[] = ["rifle", "shotgun", "sidearm"];
@@ -58,8 +61,10 @@ export const MINIGUN_SPINUP = 0.3;
 export const MINIGUN_SPEED_MULT = 0.6;
 
 export function makeGear(loadout: WeaponId[] = LOADOUT): Gear {
+  // The pistol is always carried as the secondary, whatever the loadout says.
+  const ids = [...loadout.filter((id) => id !== SIDEARM_ID), SIDEARM_ID];
   return {
-    weapons: loadout.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: startReserve(id) })),
+    weapons: ids.map((id) => ({ id, mag: WEAPONS[id].mag, reserve: startReserve(id) })),
     slot: 0,
     cooldown: 0,
     reload: 0,
@@ -111,7 +116,7 @@ export function currentWeapon(g: Gear): WeaponSlot {
 }
 
 export function totalAmmo(g: Gear): number {
-  return g.weapons.reduce((n, w) => n + w.mag + w.reserve, 0);
+  return g.weapons.reduce((n, w) => n + w.mag + (isUnlimited(w.id) ? 0 : w.reserve), 0);
 }
 
 /** Full refill: every magazine topped off, every reserve at its starting value, grenades back to the starting count. */
@@ -119,7 +124,7 @@ export function resupply(g: Gear): void {
   for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
-    w.reserve = startReserve(w.id);
+    if (!isUnlimited(w.id)) w.reserve = startReserve(w.id);
   }
   g.grenades = Math.max(g.grenades, NADE_START);
   g.reload = 0;
@@ -130,7 +135,7 @@ export function crateRefill(g: Gear): void {
   for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
-    w.reserve = maxReserve(w.id);
+    if (!isUnlimited(w.id)) w.reserve = maxReserve(w.id);
   }
   g.grenades = Math.min(NADE_CAP, g.grenades + 1);
   g.reload = 0;
@@ -150,7 +155,7 @@ function finishReload(g: Gear): void {
   const d = WEAPONS[w.id];
   const take = Math.min(d.mag - w.mag, w.reserve);
   w.mag += take;
-  w.reserve -= take;
+  if (!isUnlimited(w.id)) w.reserve -= take;
 }
 
 export function switchWeapon(g: Gear, to?: number): void {
