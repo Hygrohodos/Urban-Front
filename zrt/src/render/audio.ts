@@ -123,6 +123,14 @@ export class ZrtAudio {
     src.onended = () => pan.disconnect();
   }
 
+  /** Urban Front-style heavy explosion: crack, body and a low rumble, positional, louder when close. */
+  explosion(x: number, y: number, z: number, dist: number): void {
+    const v = Math.max(0.15, Math.min(1, 1.1 - dist / 140));
+    this.burst(x, y, z, 3000, 0.08, 1.0 * v, 0.5);
+    this.burst(x, y, z, 400, 0.55, 1.4 * v, 0.6);
+    this.burst(x, y, z, 110, 1.1, 1.6 * v, 0.7);
+  }
+
   private growl(x: number, y: number, z: number): void {
     const c = this.ctx;
     if (!c || this.muted) return;
@@ -178,8 +186,7 @@ export class ZrtAudio {
           this.burst(px, py + 1.4, pz, 600, 0.1, 0.2, 2);
           break;
         case "blast":
-          if (d < 160) this.burst(e.x, e.y, e.z, 140, 0.7, 1.0, 0.7);
-          break;
+          break; // explosion() is called from main.ts together with the visuals
         case "ammo":
         case "resupply":
           this.burst(px, py + 1.4, pz, 1300, 0.15, 0.3, 5);

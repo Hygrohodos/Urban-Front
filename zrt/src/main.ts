@@ -7,9 +7,10 @@ import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
 import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
 import { KIND_ZOMBIE } from "./sim/crowd";
-import { currentWeapon } from "./sim/gear";
+import { currentWeapon, NADE_BLAST } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
 import { WEAPONS } from "../../src/data";
+import { Fx } from "../../src/fx";
 import { gunSpec } from "../../src/guns";
 import type { WeaponId } from "../../src/types";
 
@@ -106,8 +107,65 @@ for (const c of map.ammoCrates) {
   crateMeshes.push(m);
 }
 const nadeMeshes: THREE.Mesh[] = [];
-const nadeGeo = new THREE.SphereGeometry(0.1, 8, 6);
-const nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d4a2e });
+const nadeGeo = new THREE.SphereGeometry(0.17, 10, 8);
+const nadeMat = new THREE.MeshLambertMaterial({ color: 0x4f6b32, emissive: 0x1a2410 });
+// Urban Front's explosion effect (sparks, dust, debris, scorch) plus its fireball/core/smoke spheres, and camera shake.
+const fx = new Fx(settings.quality === "high" ? 1 : settings.quality === "medium" ? 0.7 : 0.45);
+scene.add(fx.group);
+interface BlastMesh {
+  fire: THREE.Mesh;
+  core: THREE.Mesh;
+  smoke: THREE.Mesh;
+  life: number;
+}
+const blastMeshes: BlastMesh[] = [];
+let blastsSpawned = 0;
+let shake = 0;
+const BLAST_LIFE = 0.62;
+function spawnBlast(x: number, y: number, z: number, groundY: number, px: number, py: number, pz: number): void {
+  blastsSpawned++;
+  fx.explosion(x, y, z, NADE_BLAST, groundY);
+  const mk = (r: number, color: number, op: number, dy: number): THREE.Mesh => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: op }));
+    m.position.set(x, y + dy, z);
+    scene.add(m);
+    return m;
+  };
+  blastMeshes.push({
+    fire: mk(Math.max(1.05, NADE_BLAST * 0.38), 0xffb15a, 0.88, 0),
+    core: mk(Math.max(0.55, NADE_BLAST * 0.2), 0xfff1b0, 0.92, 0.2),
+    smoke: mk(Math.max(0.7, NADE_BLAST * 0.26), 0x3a3d42, 0.55, 0.7),
+    life: BLAST_LIFE,
+  });
+  const d = Math.hypot(px - x, py + 1.2 - y, pz - z);
+  shake = Math.min(1.4, Math.max(shake, Math.max(0, 1 - d / 42) * Math.min(1.3, 0.45 + NADE_BLAST * 0.14)));
+}
+function updateBlasts(dt: number): void {
+  fx.update(dt);
+  shake *= Math.exp(-5.5 * dt);
+  if (shake < 0.01) shake = 0;
+  for (const b of blastMeshes) {
+    b.life -= dt;
+    const t = 1 - Math.max(0, b.life) / BLAST_LIFE;
+    b.fire.scale.setScalar(0.72 + t * 1.15);
+    b.core.scale.setScalar(0.85 + t * 0.7);
+    b.smoke.scale.setScalar(0.8 + t * 1.6);
+    b.smoke.position.y += dt * 1.6;
+    (b.fire.material as THREE.MeshBasicMaterial).opacity = 0.88 * (1 - t);
+    (b.core.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.92 * (1 - t * 1.15));
+    (b.smoke.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - t * 0.7);
+  }
+  for (let i = blastMeshes.length - 1; i >= 0; i--) {
+    const b = blastMeshes[i];
+    if (b.life > 0) continue;
+    for (const m of [b.fire, b.core, b.smoke]) {
+      scene.remove(m);
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    blastMeshes.splice(i, 1);
+  }
+}
 
 function applyQuality(): void {
   const qp = qualityParams(settings.quality);
@@ -482,7 +540,10 @@ holdButton("btn-barricade", (on) => (input.barBtn = on));
 holdButton("btn-sprint", (on) => (input.sprintBtn = on));
 tapButton("btn-reload", () => (input.reloadQueued = true));
 tapButton("btn-swap", () => (input.swapQueued = true));
-tapButton("btn-nade", () => (input.nadeQueued = true));
+tapButton("btn-nade", () => {
+  if (sim && sim.gear.grenades <= 0) return;
+  input.nadeQueued = true;
+});
 tapButton("btn-ads", () => {
   input.adsOn = !input.adsOn;
   $("btn-ads").classList.toggle("on", input.adsOn);
@@ -614,6 +675,7 @@ function updateHud(s: Sim): void {
   $("ammo-mag").textContent = String(w.mag);
   $("ammo-res").textContent = String(w.reserve);
   $("ammo-nade").textContent = String(s.gear.grenades);
+  $("btn-nade").classList.toggle("empty", s.gear.grenades <= 0);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
   $("btn-sprint").classList.toggle("on", input.sprintBtn);
   const cand = s.barricadeCandidate;
@@ -799,6 +861,12 @@ function placeCamera(s: Sim): void {
     camera.position.set(tx, Math.max(0.3, ty), tz);
   }
   camera.rotation.set(p.pitch, p.yaw, 0);
+  if (shake > 0) {
+    camera.position.x += (Math.random() - 0.5) * 0.22 * shake;
+    camera.position.y += (Math.random() - 0.5) * 0.22 * shake;
+    camera.position.z += (Math.random() - 0.5) * 0.22 * shake;
+    camera.rotation.z = (Math.random() - 0.5) * 0.05 * shake;
+  }
 }
 
 // ------------------------------------------------------------------ main loop
@@ -879,13 +947,23 @@ function frame(now: number): void {
   nadeMeshes.forEach((m, i) => {
     const n = live.grenades[i];
     m.visible = !!n;
-    if (n) m.position.set(n.x, n.y, n.z);
+    if (n) {
+      m.position.set(n.x, n.y, n.z);
+      m.rotation.x += 0.4;
+    }
   });
   crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
   audio.setListener(p.x, p.y + (p.crouch ? EYE_CROUCH : EYE), p.z, p.yaw);
   for (const e of events) {
     if (e.type === "ammo" || e.type === "resupply") toast(e.type === "ammo" ? "Ammo crate: weapons and grenade restocked" : "Squad landed: ammo fully resupplied");
   }
+  for (const e of events) {
+    if (e.type === "blast") {
+      spawnBlast(e.x, e.y, e.z, Math.max(0, sim.world.groundY(e.x, e.z, e.y, 1)), p.x, p.y, p.z);
+      audio.explosion(e.x, e.y, e.z, Math.hypot(e.x - p.x, e.z - p.z));
+    }
+  }
+  updateBlasts(dt);
   audio.handle(events, p.x, p.y, p.z);
   if (RULES[sim.difficulty].markers !== "none") {
     for (const e of events) if (e.type === "turn" && tagFlashes.length < 16) tagFlashes.push({ x: e.x, z: e.z, t: TAG_FLASH_S });
@@ -932,6 +1010,12 @@ window.__ZRT__ = {
   input,
   joys,
   ctl,
+  get blastsSpawned() {
+    return blastsSpawned;
+  },
+  get nadeMeshesVisible() {
+    return nadeMeshes.filter((m) => m.visible).length;
+  },
   get sim() {
     return sim;
   },
