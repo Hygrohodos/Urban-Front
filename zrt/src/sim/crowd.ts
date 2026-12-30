@@ -53,7 +53,7 @@ export interface Human {
 }
 
 export interface SimEvent {
-  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit";
+  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty";
   x: number;
   y: number;
   z: number;

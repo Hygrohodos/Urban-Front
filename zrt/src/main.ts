@@ -62,9 +62,19 @@ function gunModel(id: WeaponId): THREE.Group {
   const spec = gunSpec(id);
   g = new THREE.Group();
   const mags: THREE.Mesh[] = [];
+  // Minigun barrel cluster: "spin" parts live in a pivot group on the barrel axis so they orbit it.
+  const spinPivot = new THREE.Group();
+  spinPivot.position.set(0, -0.01, 0);
+  let hasSpin = false;
   for (const p of spec.parts) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, p.d), gunMat(p.c));
     m.position.set(p.x, p.y, p.z);
+    if (p.tag === "spin") {
+      m.position.y += 0.01;
+      spinPivot.add(m);
+      hasSpin = true;
+      continue;
+    }
     if (p.tag === "mag") {
       m.userData.baseY = p.y;
       mags.push(m);
@@ -72,6 +82,10 @@ function gunModel(id: WeaponId): THREE.Group {
     g.add(m);
   }
   g.userData.mags = mags;
+  if (hasSpin) {
+    g.add(spinPivot);
+    g.userData.spin = spinPivot;
+  }
   g.rotation.y = Math.PI; // Urban Front guns point down +z; the camera looks down -z.
   gunModels.set(id, g);
   return g;
@@ -95,6 +109,7 @@ flash.renderOrder = 10;
 flash.visible = false;
 viewmodel.add(flash);
 let hitTimer = 0;
+let minigunAngle = 0;
 
 // Ammo crates (one in every sixth building) and live grenades.
 const crateMeshes: THREE.Mesh[] = [];
@@ -106,6 +121,25 @@ for (const c of map.ammoCrates) {
   m.add(stripe);
   scene.add(m);
   crateMeshes.push(m);
+}
+// Minigun supply drop: crate under a parachute with a tall beacon column until picked up.
+const dropGroup = new THREE.Group();
+dropGroup.visible = false;
+{
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.65), new THREE.MeshLambertMaterial({ color: 0x8a2b2b }));
+  box.position.y = 0.28;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.1, 0.67), new THREE.MeshBasicMaterial({ color: 0xffd23a }));
+  band.position.y = 0.3;
+  const chute = new THREE.Mesh(new THREE.ConeGeometry(1.8, 1.1, 10, 1, true), new THREE.MeshLambertMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide }));
+  chute.position.y = 3;
+  chute.name = "chute";
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25, 0.25, 60, 8, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.35, depthWrite: false }),
+  );
+  beacon.position.y = 30;
+  dropGroup.add(box, band, chute, beacon);
+  scene.add(dropGroup);
 }
 const nadeMeshes: THREE.Mesh[] = [];
 const nadeGeo = new THREE.SphereGeometry(0.1, 8, 6);
@@ -666,7 +700,8 @@ function updateHud(s: Sim): void {
   const def = WEAPONS[w.id];
   $("ammo-gun").textContent = s.gear.reload > 0 ? "RELOADING" : def.name.toUpperCase().slice(0, 12);
   $("ammo-mag").textContent = String(w.mag);
-  $("ammo-res").textContent = String(w.reserve);
+  $("ammo-res").textContent = w.id === "minigun" ? "belt" : String(w.reserve);
+  $("btn-crouch").classList.toggle("disabled", !!s.gear.saved);
   $("ammo-nade").textContent = String(s.gear.grenades);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
   const cand = s.barricadeCandidate;
@@ -703,6 +738,13 @@ function drawMinimap(s: Sim, t: number): void {
     }
   }
   void t;
+  // Minigun crate marker (until picked up): pulsing yellow square.
+  const md = s.minigunDrop;
+  if (md && !md.taken) {
+    const r = 3.5 + Math.sin(t * 6) * 1.2;
+    mctx.fillStyle = "#ffd23a";
+    mctx.fillRect((md.x + 200) * sc - r, (md.z + 200) * sc - r, r * 2, r * 2);
+  }
   mctx.fillStyle = "#4da3ff";
   for (const b of s.bots) {
     if (!b.alive) continue;
@@ -936,8 +978,23 @@ function frame(now: number): void {
     if (n) m.position.set(n.x, n.y, n.z);
   });
   crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
+  const md = live.minigunDrop;
+  dropGroup.visible = !!md && !md.taken;
+  if (md) {
+    dropGroup.position.set(md.x, md.y, md.z);
+    const chute = dropGroup.getObjectByName("chute");
+    if (chute) chute.visible = !md.landed;
+  }
+  if (live.gear.saved) {
+    minigunAngle += (live.gear.spin / 0.3) * 28 * dt;
+    const pivot = gunModel("minigun").userData.spin as THREE.Object3D | undefined;
+    if (pivot) pivot.rotation.z = minigunAngle;
+  }
   audio.setListener(p.x, p.y + (p.crouch ? EYE_CROUCH : EYE), p.z, p.yaw);
   for (const e of events) {
+    if (e.type === "minigun-drop") toast("MINIGUN DROPPED");
+    if (e.type === "minigun-pickup") toast("MINIGUN: 300 rounds, no reload");
+    if (e.type === "minigun-empty") toast("Minigun empty: loadout restored");
     if (e.type === "ammo" || e.type === "resupply") toast(e.type === "ammo" ? "Ammo crate: weapons and grenade restocked" : "Squad landed: ammo fully resupplied");
   }
   audio.handle(events, p.x, p.y, p.z);

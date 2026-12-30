@@ -42,7 +42,15 @@ export interface Gear {
   grenades: number;
   /** Trigger was released since the last shot (semi-auto / burst weapons need a fresh pull). */
   trigger: boolean;
+  /** Minigun barrel spin-up timer. */
+  spin: number;
+  /** Armory loadout held aside while the dropped minigun is equipped (Urban Front's `minigunSaved`). */
+  saved: { weapons: WeaponSlot[]; slot: number } | null;
 }
+
+/** Urban Front's minigun rules (src/game.ts): 0.3 s spin-up, 60% walk speed, no crouch, one belt, no resupply. */
+export const MINIGUN_SPINUP = 0.3;
+export const MINIGUN_SPEED_MULT = 0.6;
 
 export function makeGear(loadout: WeaponId[] = LOADOUT): Gear {
   return {
@@ -54,7 +62,43 @@ export function makeGear(loadout: WeaponId[] = LOADOUT): Gear {
     burstT: 0,
     grenades: NADE_START,
     trigger: false,
+    spin: 0,
+    saved: null,
   };
+}
+
+export function hasMinigun(g: Gear): boolean {
+  return g.saved !== null;
+}
+
+/** Swap the loadout for one 300-round minigun belt; the loadout comes back via `endMinigun`. */
+export function equipMinigun(g: Gear): boolean {
+  if (g.saved) return false;
+  g.saved = { weapons: g.weapons, slot: g.slot };
+  g.weapons = [{ id: "minigun", mag: WEAPONS.minigun.mag, reserve: 0 }];
+  g.slot = 0;
+  g.reload = 0;
+  g.burstLeft = 0;
+  g.spin = 0;
+  g.cooldown = Math.max(g.cooldown, 0.2);
+  return true;
+}
+
+/** Drop the minigun and restore the Armory loadout with its ammo as it was. */
+export function endMinigun(g: Gear): boolean {
+  if (!g.saved) return false;
+  g.weapons = g.saved.weapons;
+  g.slot = Math.min(g.saved.slot, g.weapons.length - 1);
+  g.saved = null;
+  g.spin = 0;
+  g.reload = 0;
+  g.cooldown = Math.max(g.cooldown, 0.35);
+  return true;
+}
+
+/** Weapons that take a resupply: the current ones plus the held-aside loadout, never the minigun belt. */
+function resupplyTargets(g: Gear): WeaponSlot[] {
+  return [...g.weapons, ...(g.saved?.weapons ?? [])].filter((w) => w.id !== "minigun");
 }
 
 export function currentWeapon(g: Gear): WeaponSlot {
@@ -67,7 +111,7 @@ export function totalAmmo(g: Gear): number {
 
 /** Full refill: every magazine topped off, every reserve at its starting value, grenades back to the starting count. */
 export function resupply(g: Gear): void {
-  for (const w of g.weapons) {
+  for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
     w.reserve = d.reserve;
@@ -78,7 +122,7 @@ export function resupply(g: Gear): void {
 
 /** Partial pickup (ammo crate): reload everything to full reserve and one extra grenade, up to the caps. */
 export function crateRefill(g: Gear): void {
-  for (const w of g.weapons) {
+  for (const w of resupplyTargets(g)) {
     const d = WEAPONS[w.id];
     w.mag = d.mag;
     w.reserve = d.maxReserve;
@@ -138,6 +182,10 @@ export function tickGear(g: Gear, dt: number, trigger: boolean): GearTick {
   const d = WEAPONS[w.id];
   const fresh = trigger && !g.trigger;
   g.trigger = trigger;
+  if (w.id === "minigun") {
+    g.spin = trigger ? Math.min(MINIGUN_SPINUP + 0.15, g.spin + dt) : 0;
+    if (g.spin < MINIGUN_SPINUP) return out;
+  }
   if (g.reload > 0) return out;
   const wantsShot = g.burstLeft > 0 ? true : trigger && (d.automatic || fresh);
   if (!wantsShot || g.cooldown > 0) return out;

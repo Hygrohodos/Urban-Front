@@ -12,6 +12,8 @@ export const ZOMBIE_SPEED = CIV_SPEED * 2;
 export const ZOMBIE_WANDER = ZOMBIE_SPEED * 0.45;
 /** Top speed at a full joystick push (old 5.4 m/s walk x Urban Front's 1.55 sprint; there is no sprint button). */
 export const PLAYER_SPEED = 8.4;
+/** The first time this % of the population has been infected, a minigun supply crate drops (once per mission). */
+export const MINIGUN_DROP_PCT = 50;
 /** A hit above this height over a zombie's feet is a headshot and kills it outright. */
 export const HEAD_HEIGHT = 1.4;
 

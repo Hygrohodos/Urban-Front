@@ -66,6 +66,11 @@ try {
         const p = s.player;
         const c = s.crowd;
         p.pitch = 0;
+        // Headshots kill the lone zombie in one round, which would end the mission and freeze the sim: keep a distant
+        // decoy zombie alive and make sure the mission is still running.
+        if (!z.__decoy) z.__decoy = c.spawnZombieAt(195, 0, 195);
+        s.phase = "playing";
+        s.result = null;
         // Face an open direction (no wall within 12 m).
         for (let k = 0; k < 16; k++) {
           const dx = -Math.sin(p.yaw);
@@ -74,7 +79,7 @@ try {
           p.yaw += Math.PI / 8;
         }
         let zi = -1;
-        for (let i = 0; i < c.count; i++) if (c.kind[i] === 2) zi = i;
+        for (let i = 0; i < c.count; i++) if (c.kind[i] === 2 && i !== z.__decoy) zi = i;
         if (zi < 0) zi = c.spawnZombieAt(p.x, p.y, p.z);
         z.__zi = zi;
         c.x[zi] = p.x - Math.sin(p.yaw) * 6;
@@ -153,7 +158,11 @@ try {
     check(await page.evaluate(() => document.getElementById("btn-auto").classList.contains("on")), `${tag}: AUTO should default on for touch devices`);
     await setup();
     const a0 = await readState();
-    await page.waitForTimeout(700);
+    // Software rendering can be slow: wait (up to 4 s) for the first auto-fired round instead of a fixed delay.
+    for (let k = 0; k < 40; k++) {
+      await page.waitForTimeout(100);
+      if ((await readState()).mag < a0.mag) break;
+    }
     const a1 = await readState();
     check(a1.fireBtn === false, `${tag}: auto-fire test must not hold FIRE`);
     check(a1.mag < a0.mag && (a1.hp < a0.hp || a1.alive !== 2), `${tag}: auto-fire did not shoot the zombie under the crosshair (mag ${a0.mag}->${a1.mag}, hp ${a0.hp}->${a1.hp})`);
