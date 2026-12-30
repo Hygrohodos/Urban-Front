@@ -4,11 +4,14 @@
  */
 import {
   BARRICADE_HOLD_SECONDS,
+  UNBARRICADE_HOLD_SECONDS,
   CIV_SPEED,
   DEFAULT_POPULATION,
   MAX_ACTORS,
   PLAYER_MAX_HP,
   PLAYER_SPEED,
+  MINIGUN_DROP_PCT,
+  HEAD_HEIGHT,
   RULES,
   ZOMBIE_REACH,
   infectedPercent,
@@ -23,6 +26,7 @@ import type { MapData } from "../map/types";
 import { World } from "../map/world";
 import { mulberry32 } from "../rng";
 import { WEAPONS } from "../../../src/data";
+import type { WeaponId } from "../../../src/types";
 import { Crowd, KIND_CIV, KIND_ZOMBIE, type Human, type SimEvent } from "./crowd";
 import {
   GRAVITY,
@@ -33,7 +37,11 @@ import {
   NADE_LIFT,
   NADE_PITCH_LIFT,
   NADE_THROW,
+  MINIGUN_SPEED_MULT,
   crateRefill,
+  endMinigun,
+  equipMinigun,
+  hasMinigun,
   currentWeapon,
   makeGear,
   resupply,
@@ -57,9 +65,8 @@ export interface Controls {
   reload?: boolean;
   swap?: boolean;
   grenade?: boolean;
-  /** Held: aim down sights, sprint, crouch (Urban Front's 1.55x / 0.55x movement multipliers). */
+  /** Held: aim down sights, crouch (Urban Front's 0.55x crouch multiplier). */
   ads?: boolean;
-  sprint?: boolean;
   crouch?: boolean;
 }
 
@@ -78,6 +85,21 @@ export interface PlayerState extends Human {
   mvz: number;
 }
 
+export interface MinigunDrop {
+  x: number;
+  /** Current height (parachute descent); `groundY` is where it lands. */
+  y: number;
+  z: number;
+  groundY: number;
+  landed: boolean;
+  taken: boolean;
+  roof: boolean;
+}
+
+/** Parachute descent speed (m/s) and start height above the landing spot. */
+const DROP_FALL = 7;
+const DROP_HEIGHT = 40;
+
 export interface LiveGrenade {
   x: number;
   y: number;
@@ -92,7 +114,6 @@ export interface LiveGrenade {
 const ACCEL_GROUND = 13;
 const DECEL_GROUND = 17;
 const ACCEL_AIR = 3.2;
-const SPRINT_MULT = 1.55;
 const CROUCH_MULT = 0.55;
 const JUMP_SPEED = Math.sqrt(2 * 24 * 2);
 const CRATE_RESPAWN = 60;
@@ -135,6 +156,8 @@ export interface SimOptions {
   map?: MapData;
   /** Test hook: zombies cannot see or bite the player, so a passive-player run measures the outbreak alone. */
   ghostPlayer?: boolean;
+  /** Weapons the player spawns with (Armory loadout). Defaults to rifle, shotgun, sidearm. */
+  loadout?: WeaponId[];
 }
 
 /** Stand-in for the player when `ghostPlayer` is set: never a valid target. */
@@ -171,19 +194,29 @@ export class Sim {
   result: MissionResult | null = null;
   patientZeroSpawned = false;
   reinforcementsCalled = 0;
+  /** The 50%-infected minigun supply crate: set once per mission, null until then; `taken` once picked up. */
+  minigunDrop: MinigunDrop | null = null;
+  /** Nearest door in reach (-1 = none) and whether holding BAR there would build or remove a barricade. */
   barricadeDoor = -1;
+  barricadeMode: "build" | "remove" | null = null;
+  /** 0..1 progress of the current hold (build takes 2.2 s, removal 1 s). */
   barricadeProgress = 0;
+  private barricadeLatch = false;
   lossReason = "";
   events: SimEvent[] = [];
   private rnd: () => number;
+  /** Separate stream so the drop never disturbs the shared combat/reinforcement random sequence. */
+  private dropRnd: () => number;
   private out = { x: 0, z: 0 };
 
   constructor(opts: SimOptions) {
     this.difficulty = opts.difficulty;
     this.ghostPlayer = !!opts.ghostPlayer;
+    if (opts.loadout?.length) this.gear = makeGear(opts.loadout);
     this.population = Math.max(0, Math.min(MAX_ACTORS - 8, opts.population ?? DEFAULT_POPULATION));
     const seed = opts.seed ?? 1;
     this.rnd = mulberry32(seed * 7919 + 13);
+    this.dropRnd = mulberry32(seed * 104729 + 7);
     this.map = opts.map ?? generateMap();
     for (const d of this.map.doors) {
       d.openT = 0;
@@ -268,6 +301,7 @@ export class Sim {
     this.crowd.update(dt, this.time, this.ghostPlayer ? GHOST : this.player, this.bots);
     this.updateBots(dt);
     this.updateReinforcements();
+    this.updateMinigunDrop(dt);
     this.updateHelis(dt);
     if (this.player.hp <= 0 || !this.player.alive) this.finish(false);
     else if (this.patientZeroSpawned && this.crowd.zombies === 0) this.finish(true);
@@ -275,6 +309,7 @@ export class Sim {
 
   private finish(survived: boolean): void {
     this.phase = survived ? "won" : "lost";
+    endMinigun(this.gear);
     this.result = missionResult(survived, this.population, this.crowd.everInfected, this.crowd.civKilled, this.time);
   }
 
@@ -291,7 +326,8 @@ export class Sim {
     if (!p.alive) return;
     const sy = Math.sin(p.yaw);
     const cy = Math.cos(p.yaw);
-    p.crouch = !!ctl.crouch;
+    const mini = hasMinigun(this.gear);
+    p.crouch = !!ctl.crouch && !mini; // Urban Front: no crouching with the minigun
     this.ads += ((ctl.ads ? 1 : 0) - this.ads) * Math.min(1, 12 * dt);
     // Urban Front eases the input vector instead of snapping velocity.
     const inLen = Math.hypot(ctl.mx, ctl.mz);
@@ -304,8 +340,7 @@ export class Sim {
     p.mvx += (tx - p.mvx) * k;
     p.mvz += (tz - p.mvz) * k;
     if (Math.hypot(p.mvx, p.mvz) < 0.01 && want < 0.01) p.mvx = p.mvz = 0;
-    const sprint = !!ctl.sprint && !p.crouch && ctl.mz > 0.3 && this.ads < 0.3;
-    const pace = PLAYER_SPEED * (sprint ? SPRINT_MULT : 1) * (p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92);
+    const pace = PLAYER_SPEED *(p.crouch ? CROUCH_MULT : 1) * (p.grounded ? 1 : 0.92) * (mini ? MINIGUN_SPEED_MULT : 1);
     // yaw 0 faces -z; forward = (-sin, -cos).
     const wx = (p.mvx * cy - p.mvz * sy) * pace;
     const wz = (-p.mvx * sy - p.mvz * cy) * pace;
@@ -345,30 +380,42 @@ export class Sim {
         d.lastUse = this.time;
         d.shutHp = 0;
       }
-      if (dist < nd && d.barricadeHp <= 0) {
+      if (dist < nd) {
         nd = dist;
         nearest = di;
       }
     }
-    // Barricade: hold to build.
-    if (ctl.barricade && nearest >= 0) {
-      if (this.barricadeDoor !== nearest) {
-        this.barricadeDoor = nearest;
-        this.barricadeProgress = 0;
-      }
-      this.barricadeProgress += dt / BARRICADE_HOLD_SECONDS;
+    // Barricade: hold BAR to build one on the nearest door, or (if it is already barricaded) to take it down again.
+    if (!ctl.barricade) this.barricadeLatch = false;
+    const mode: "build" | "remove" | null = nearest < 0 ? null : this.map.doors[nearest].barricadeHp > 0 ? "remove" : "build";
+    if (this.barricadeDoor >= 0 && (this.barricadeDoor !== nearest || this.barricadeMode !== mode)) {
+      // Walked away or the door changed state: drop unfinished build progress.
+      const old = this.map.doors[this.barricadeDoor];
+      if (old.barricadeHp <= 0) old.barricadeProgress = 0;
+      this.barricadeProgress = 0;
+    }
+    this.barricadeDoor = nearest;
+    this.barricadeMode = mode;
+    if (ctl.barricade && mode && !this.barricadeLatch) {
       const d = this.map.doors[nearest];
-      d.openTarget = 0;
-      d.lastUse = this.time;
-      d.barricadeProgress = this.barricadeProgress;
+      this.barricadeProgress += dt / (mode === "build" ? BARRICADE_HOLD_SECONDS : UNBARRICADE_HOLD_SECONDS);
+      if (mode === "build") {
+        d.openTarget = 0;
+        d.lastUse = this.time;
+        d.barricadeProgress = this.barricadeProgress;
+      }
       if (this.barricadeProgress >= 1) {
-        this.crowd.setBarricade(nearest);
+        if (mode === "build") this.crowd.setBarricade(nearest);
+        else {
+          d.barricadeHp = 0;
+          d.barricadeProgress = 0;
+          d.lastUse = this.time;
+        }
         this.barricadeProgress = 0;
-        this.barricadeDoor = -1;
+        // Make the player release BAR before the next press does the opposite.
+        this.barricadeLatch = true;
       }
     } else {
-      if (this.barricadeDoor >= 0) this.map.doors[this.barricadeDoor].barricadeProgress = 0;
-      this.barricadeDoor = nearest >= 0 && !ctl.barricade ? nearest : -1;
       this.barricadeProgress = 0;
     }
     this.updateWeapons(dt, ctl);
@@ -379,13 +426,18 @@ export class Sim {
   private updateWeapons(dt: number, ctl: Controls): void {
     const g = this.gear;
     const p = this.player;
-    if (ctl.swap) switchWeapon(g);
+    if (ctl.swap && !hasMinigun(g)) switchWeapon(g);
     if (ctl.reload && startReload(g)) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
     const t = tickGear(g, dt, !!ctl.fire || (!!ctl.autoFire && this.autoFireTarget()));
     p.fireCd = g.cooldown;
     if (t.dry) this.events.push({ type: "dry", x: p.x, y: p.y, z: p.z });
     if (t.reloaded) this.events.push({ type: "reload", x: p.x, y: p.y, z: p.z });
     if (t.shots > 0) this.firePlayer();
+    // Belt spent (or the dry-fire click on an empty belt): the Armory loadout comes back.
+    if (hasMinigun(g) && currentWeapon(g).mag <= 0) {
+      endMinigun(g);
+      this.events.push({ type: "minigun-empty", x: p.x, y: p.y, z: p.z });
+    }
     if (ctl.grenade) this.throwGrenade();
     this.updateGrenades(dt);
   }
@@ -502,6 +554,9 @@ export class Sim {
     return this.barricadeDoor;
   }
 
+  /** Set by shoot() when a round hit a zombie's head (read by firePlayer for the hit marker). */
+  headHit = false;
+
   private firePlayer(): void {
     const p = this.player;
     const w = currentWeapon(this.gear);
@@ -514,13 +569,14 @@ export class Sim {
     const spread = def.spread * (1 - 0.55 * this.ads) * (p.crouch ? 0.8 : 1);
     const eye = p.y + this.eyeHeight();
     let hitZombie = false;
+    this.headHit = false;
     const killedBefore = this.crowd.zombiesKilled;
     for (let i = 0; i < def.pellets; i++) {
       const h = this.shoot(p.x, eye, p.z, dx, dy, dz, spread, true, def.damage, def.range);
       if (h >= 0 && this.crowd.kind[h] === KIND_ZOMBIE) hitZombie = true;
     }
     if (this.crowd.zombiesKilled > killedBefore) hitZombie = true;
-    if (hitZombie) this.events.push({ type: "hit", x: p.x, y: eye, z: p.z });
+    if (hitZombie) this.events.push({ type: "hit", x: p.x, y: eye, z: p.z, head: this.headHit });
     this.events.push({ type: "shot", x: p.x, y: eye, z: p.z, weapon: w.id });
     this.crowd.hearNoise(p.x, p.y, p.z, 38);
   }
@@ -534,7 +590,10 @@ export class Sim {
     const l = Math.hypot(sx, sy, sz);
     const hit = this.crowd.raycast(ox, oy, oz, sx / l, sy / l, sz / l, range);
     if (hit) {
-      this.crowd.damage(hit.index, damage);
+      // Any head hit (each pellet, player or bot) kills a zombie outright, whatever its HP.
+      const head = this.crowd.kind[hit.index] === KIND_ZOMBIE && hit.y > this.crowd.y[hit.index] + HEAD_HEIGHT;
+      if (head) this.headHit = true;
+      this.crowd.damage(hit.index, head ? Math.max(damage, this.crowd.hp[hit.index]) : damage);
       return hit.index;
     }
     return -1;
@@ -590,21 +649,52 @@ export class Sim {
   }
 
   /** Where a bot should be dropped: beside the player outside, or on the roof of the building the player is in. */
-  dropPoint(): { x: number; y: number; z: number; roof: boolean } {
+  dropPoint(rnd: () => number = this.rnd): { x: number; y: number; z: number; roof: boolean } {
     const p = this.player;
     const b = this.world.buildingAt(p.x, p.z);
     if (b && p.y < b.floors * b.levelHeight - 0.5) {
       return { x: b.ropePoint.x, y: b.floors * b.levelHeight, z: b.ropePoint.z, roof: true };
     }
     for (let t = 0; t < 40; t++) {
-      const a = this.rnd() * Math.PI * 2;
-      const r = 7 + this.rnd() * 8;
+      const a = rnd() * Math.PI * 2;
+      const r = 7 + rnd() * 8;
       const x = p.x + Math.cos(a) * r;
       const z = p.z + Math.sin(a) * r;
       if (!this.world.inBounds(x, z) || this.world.buildingAt(x, z) || this.world.hits(x, z, p.y, 0.6)) continue;
       return { x, y: this.world.groundY(x, z, p.y, 0.6), z, roof: false };
     }
     return { x: p.x + 3, y: p.y, z: p.z, roof: false };
+  }
+
+  // ------------------------------------------------------------ minigun drop
+
+  /**
+   * The first time the population infected reaches MINIGUN_DROP_PCT, a supply crate parachutes in near the player (on the
+   * roof if the player is inside a building). Once per mission. Only the player can pick it up; walking over it equips
+   * Urban Front's 300-round streak minigun until the belt runs out.
+   */
+  private updateMinigunDrop(dt: number): void {
+    if (!this.minigunDrop) {
+      if (this.infectedPct < MINIGUN_DROP_PCT || !this.player.alive) return;
+      const d = this.dropPoint(this.dropRnd);
+      this.minigunDrop = { x: d.x, y: d.y + DROP_HEIGHT, z: d.z, groundY: d.y, landed: false, taken: false, roof: d.roof };
+      this.events.push({ type: "minigun-drop", x: d.x, y: d.y, z: d.z });
+      return;
+    }
+    const m = this.minigunDrop;
+    if (m.taken) return;
+    if (!m.landed) {
+      m.y = Math.max(m.groundY, m.y - DROP_FALL * dt);
+      if (m.y <= m.groundY) m.landed = true;
+      return;
+    }
+    const p = this.player;
+    if (!p.alive || hasMinigun(this.gear)) return;
+    if (Math.abs(m.groundY - p.y) > 1.5 || Math.hypot(m.x - p.x, m.z - p.z) > CRATE_REACH) return;
+    if (equipMinigun(this.gear)) {
+      m.taken = true;
+      this.events.push({ type: "minigun-pickup", x: m.x, y: m.groundY, z: m.z });
+    }
   }
 
   private callHelicopter(): void {
@@ -774,7 +864,7 @@ export class Sim {
           b.fireCd = 0.4;
           const spread = mode === "follow" ? 0.05 : mode === "tactical" ? 0.03 : 0.015;
           this.shoot(bx, by + 1.5, bz, dx / l, dy / l, dz / l, spread, false, BOT_DAMAGE, WEAPONS.rifle.range);
-          this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz });
+          this.events.push({ type: "shot", x: bx, y: by + 1.5, z: bz, slot: b.slot });
           this.crowd.hearNoise(bx, by, bz, 30);
         }
       }

@@ -152,6 +152,12 @@ export class ZrtAudio {
           if (d > 0.5) this.burst(e.x, e.y, e.z, 1800, 0.18, 0.55, 0.6);
           else this.burst(px, py + 1.5, pz, 1800, 0.16, 0.45, 0.6);
           break;
+        case "minigun-drop":
+          this.burst(e.x, e.y + 1, e.z, 700, 0.5, 0.5, 0.8);
+          break;
+        case "minigun-pickup":
+          this.burst(px, py + 1.5, pz, 340, 0.3, 0.5, 0.8);
+          break;
         case "turn":
         case "bite":
           if (d < 90) this.growl(e.x, e.y, e.z);

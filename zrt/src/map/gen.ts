@@ -15,6 +15,7 @@
  * plain ramps the player and NPCs can walk.
  */
 import { mulberry32 } from "../rng";
+import { CAR_H, carAabb, placeCars } from "./cars";
 import type {
   Block,
   Box,
@@ -658,14 +659,44 @@ export function generateMap(seed = 20260101): MapData {
     adj: g.adj,
     count: g.nx.length,
   };
-  // Ammo crates: one in every sixth building, tucked in a ground-floor storage room (else backroom / lobby) corner.
+  // Ammo crates: indoors in an apartment, office or shop backroom of every fourth building (never a stairwell), plus
+  // three outside (one in each plaza, one on the street).
   const ammoCrates: MapData["ammoCrates"] = [];
   for (const b of g.buildings) {
-    if (b.id % 6 !== 2) continue;
-    const ground = g.rooms.filter((r) => r.building === b.id && r.level === 0);
-    const room = ground.find((r) => r.type === "storage") ?? ground.find((r) => r.type === "backroom") ?? ground.find((r) => r.type === "lobby");
-    if (!room || room.x1 - room.x0 < 2 || room.z1 - room.z0 < 2) continue;
-    ammoCrates.push({ x: room.x0 + 0.8, y: room.y, z: room.z0 + 0.8, building: b.id });
+    if (b.id % 4 !== 1) continue;
+    const cands = g.rooms.filter(
+      (r) => r.building === b.id && r.level >= 0 && (r.type === "apartment" || r.type === "office" || r.type === "backroom") && r.x1 - r.x0 >= 2.6 && r.z1 - r.z0 >= 2.6,
+    );
+    if (!cands.length) continue;
+    const room = cands[(b.id * 5 + 1) % cands.length];
+    const here = g.doors.filter((d) => d.building === b.id && Math.abs(d.y - room.y) < 1.5);
+    const corners: [number, number][] = [
+      [room.x0 + 0.8, room.z0 + 0.8],
+      [room.x1 - 0.8, room.z0 + 0.8],
+      [room.x0 + 0.8, room.z1 - 0.8],
+      [room.x1 - 0.8, room.z1 - 0.8],
+    ];
+    const score = (c: [number, number]): number => Math.min(99, ...here.map((d) => Math.hypot(d.x - c[0], d.z - c[1])));
+    const best = corners.reduce((p, q) => (score(q) > score(p) ? q : p));
+    ammoCrates.push({ x: best[0], y: room.y, z: best[1], building: b.id, indoor: true, room: room.id });
+  }
+  for (const bl of blocks.filter((q) => q.kind === "plaza")) {
+    ammoCrates.push({ x: bl.x0 + 30, y: 0, z: bl.z0 + 50, building: -1, indoor: false, room: -1 });
+  }
+  ammoCrates.push({ x: 4, y: 0, z: 4, building: -1, indoor: false, room: -1 });
+
+  // Cars on the streets (solid colliders, clear of doors, crates and the player spawn).
+  const cars = placeCars({
+    doors: g.doors,
+    buildings: g.buildings,
+    nav,
+    streetCenters,
+    avoid: [[playerSpawn.x, playerSpawn.z, 6], ...ammoCrates.filter((c) => !c.indoor).map((c): [number, number, number] => [c.x, c.z, 2])],
+    rnd,
+  });
+  for (const c of cars) {
+    const bb = carAabb(c);
+    g.walls.push({ x0: bb.x0, x1: bb.x1, z0: bb.z0, z1: bb.z1, y0: 0, y1: CAR_H, door: -1, building: -1 });
   }
   return {
     size: 400,
@@ -681,6 +712,7 @@ export function generateMap(seed = 20260101): MapData {
     streetCenters,
     playerSpawn,
     ammoCrates,
+    cars,
     basementFootprints: g.basementFootprints,
   };
 }

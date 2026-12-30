@@ -3,6 +3,7 @@ import { DEFAULT_POPULATION, MAX_ACTORS, RULES, minimapShowsZombies, STRESS_MAX,
 import { generateMap } from "./map/gen";
 import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
+import { SquadView } from "./render/squad";
 import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
 import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
@@ -10,6 +11,7 @@ import { KIND_ZOMBIE } from "./sim/crowd";
 import { currentWeapon } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
 import { WEAPONS } from "../../src/data";
+import { PRIMARIES, buyWeapon, equipWeapon, loadArmory, loadoutWeapons, saveArmory, statBars } from "./armory";
 import { gunSpec } from "../../src/guns";
 import type { WeaponId } from "../../src/types";
 
@@ -21,6 +23,7 @@ declare global {
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 const settings = loadSettings();
+const armory = loadArmory();
 // Phones: any of coarse pointer, ontouchstart or maxTouchPoints counts (some Android browsers report (pointer: coarse) false).
 const touch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || (navigator.maxTouchPoints ?? 0) > 0;
 document.documentElement.classList.toggle("touch-device", touch);
@@ -44,6 +47,8 @@ const city = new CityView(map);
 scene.add(city.group);
 const people = new PeopleView(MAX_ACTORS);
 scene.add(people.group);
+const squad = new SquadView();
+scene.add(squad.group);
 const audio = new ZrtAudio();
 
 // First-person viewmodel: Urban Front's procedural gun designs (src/guns.ts), one group per weapon, child of the camera.
@@ -60,9 +65,19 @@ function gunModel(id: WeaponId): THREE.Group {
   const spec = gunSpec(id);
   g = new THREE.Group();
   const mags: THREE.Mesh[] = [];
+  // Minigun barrel cluster: "spin" parts live in a pivot group on the barrel axis so they orbit it.
+  const spinPivot = new THREE.Group();
+  spinPivot.position.set(0, -0.01, 0);
+  let hasSpin = false;
   for (const p of spec.parts) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(p.w, p.h, p.d), gunMat(p.c));
     m.position.set(p.x, p.y, p.z);
+    if (p.tag === "spin") {
+      m.position.y += 0.01;
+      spinPivot.add(m);
+      hasSpin = true;
+      continue;
+    }
     if (p.tag === "mag") {
       m.userData.baseY = p.y;
       mags.push(m);
@@ -70,6 +85,10 @@ function gunModel(id: WeaponId): THREE.Group {
     g.add(m);
   }
   g.userData.mags = mags;
+  if (hasSpin) {
+    g.add(spinPivot);
+    g.userData.spin = spinPivot;
+  }
   g.rotation.y = Math.PI; // Urban Front guns point down +z; the camera looks down -z.
   gunModels.set(id, g);
   return g;
@@ -93,6 +112,7 @@ flash.renderOrder = 10;
 flash.visible = false;
 viewmodel.add(flash);
 let hitTimer = 0;
+let minigunAngle = 0;
 
 // Ammo crates (one in every sixth building) and live grenades.
 const crateMeshes: THREE.Mesh[] = [];
@@ -104,6 +124,25 @@ for (const c of map.ammoCrates) {
   m.add(stripe);
   scene.add(m);
   crateMeshes.push(m);
+}
+// Minigun supply drop: crate under a parachute with a tall beacon column until picked up.
+const dropGroup = new THREE.Group();
+dropGroup.visible = false;
+{
+  const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.65), new THREE.MeshLambertMaterial({ color: 0x8a2b2b }));
+  box.position.y = 0.28;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.1, 0.67), new THREE.MeshBasicMaterial({ color: 0xffd23a }));
+  band.position.y = 0.3;
+  const chute = new THREE.Mesh(new THREE.ConeGeometry(1.8, 1.1, 10, 1, true), new THREE.MeshLambertMaterial({ color: 0xf2f2f2, side: THREE.DoubleSide }));
+  chute.position.y = 3;
+  chute.name = "chute";
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.25, 0.25, 60, 8, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xffd23a, transparent: true, opacity: 0.35, depthWrite: false }),
+  );
+  beacon.position.y = 30;
+  dropGroup.add(box, band, chute, beacon);
+  scene.add(dropGroup);
 }
 const nadeMeshes: THREE.Mesh[] = [];
 const nadeGeo = new THREE.SphereGeometry(0.1, 8, 6);
@@ -151,7 +190,6 @@ const input = {
   reloadQueued: false,
   swapQueued: false,
   nadeQueued: false,
-  sprintBtn: false,
   adsOn: false,
   crouchOn: false,
 };
@@ -162,7 +200,7 @@ function show(id: string, on: boolean): void {
 
 function startGame(): void {
   const pop = settings.stress ? settings.population : 300 + Math.floor(Math.random() * 201);
-  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map });
+  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map, loadout: loadoutWeapons(armory) });
   sim.player.yaw = Math.random() * Math.PI * 2;
   city.updateDoors(true);
   running = true;
@@ -224,6 +262,61 @@ function refreshSettings(): void {
   $("pop-row").classList.toggle("hidden", !settings.stress);
 }
 
+function renderArmory(): void {
+  $("armory-coins").textContent = String(settings.coins);
+  const list = $("weapon-list");
+  list.innerHTML = "";
+  for (const id of PRIMARIES) {
+    const def = WEAPONS[id];
+    const owned = armory.unlocked.includes(id);
+    const row = document.createElement("div");
+    row.className = `shop-row${armory.loadout === id ? " selected" : ""}`;
+    const bars = statBars(id)
+      .map((b) => `<span class="stat"><em>${b.label}</em><i><b style="width:${Math.round(b.v * 100)}%"></b></i></span>`)
+      .join("");
+    row.innerHTML = `<div><strong>${def.name}</strong><p>${owned ? "Unlocked" : `${def.unlockCost} coins`} · ${def.damage}${def.pellets > 1 ? `x${def.pellets}` : ""} dmg · ${def.mag} mag</p><div class="stats">${bars}</div></div>`;
+    const btn = document.createElement("button");
+    btn.className = "btn";
+    btn.type = "button";
+    btn.dataset.weapon = id;
+    if (!owned) {
+      btn.textContent = "Unlock";
+      btn.disabled = settings.coins < def.unlockCost;
+      btn.addEventListener("click", () => {
+        if (buyWeapon(settings, armory, id)) {
+          saveSettings(settings);
+          saveArmory(armory);
+          renderArmory();
+        }
+      });
+    } else {
+      btn.textContent = armory.loadout === id ? "Equipped" : "Equip";
+      btn.disabled = armory.loadout === id;
+      btn.addEventListener("click", () => {
+        if (equipWeapon(armory, id)) {
+          saveArmory(armory);
+          renderArmory();
+        }
+      });
+    }
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+$("btn-armory").addEventListener("click", () => {
+  renderArmory();
+  show("menu", false);
+  show("armory", true);
+});
+$("btn-armory-back").addEventListener("click", () => {
+  show("armory", false);
+  show("menu", true);
+  refreshMenu();
+});
+$("btn-armory-deploy").addEventListener("click", () => {
+  show("armory", false);
+  startGame();
+});
 $("btn-play").addEventListener("click", startGame);
 $("btn-settings").addEventListener("click", () => {
   refreshSettings();
@@ -479,7 +572,6 @@ const setFire = (on: boolean): void => {
 holdButton("btn-fire", setFire, true);
 holdButton("btn-fire-left", setFire, true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
-holdButton("btn-sprint", (on) => (input.sprintBtn = on));
 tapButton("btn-reload", () => (input.reloadQueued = true));
 tapButton("btn-swap", () => (input.swapQueued = true));
 tapButton("btn-nade", () => (input.nadeQueued = true));
@@ -546,7 +638,6 @@ function buildControls(): void {
   ctl.swap = input.swapQueued;
   ctl.grenade = input.nadeQueued;
   input.reloadQueued = input.swapQueued = input.nadeQueued = false;
-  ctl.sprint = input.sprintBtn || k.has("ShiftLeft") || k.has("ShiftRight");
   ctl.crouch = input.crouchOn;
   ctl.ads = input.adsOn || rightMouse;
 }
@@ -612,14 +703,22 @@ function updateHud(s: Sim): void {
   const def = WEAPONS[w.id];
   $("ammo-gun").textContent = s.gear.reload > 0 ? "RELOADING" : def.name.toUpperCase().slice(0, 12);
   $("ammo-mag").textContent = String(w.mag);
-  $("ammo-res").textContent = String(w.reserve);
+  $("ammo-res").textContent = w.id === "minigun" ? "belt" : Number.isFinite(w.reserve) ? String(w.reserve) : "∞";
+  $("btn-crouch").classList.toggle("disabled", !!s.gear.saved);
   $("ammo-nade").textContent = String(s.gear.grenades);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
-  $("btn-sprint").classList.toggle("on", input.sprintBtn);
   const cand = s.barricadeCandidate;
   const btn = $("btn-barricade");
   btn.classList.toggle("hidden", cand < 0);
-  if (cand >= 0) btn.textContent = s.barricadeProgress > 0 ? `${Math.round(s.barricadeProgress * 100)}%` : "BARRICADE";
+  const prompt = $("bar-prompt");
+  prompt.classList.toggle("hidden", cand < 0);
+  btn.classList.toggle("holding", cand >= 0 && s.barricadeProgress > 0);
+  btn.style.setProperty("--p", String(Math.min(1, s.barricadeProgress)));
+  if (cand >= 0) {
+    const remove = s.barricadeMode === "remove";
+    btn.textContent = remove ? "UNBAR" : "BAR";
+    prompt.textContent = remove ? "Hold BAR to remove barricade" : "Hold BAR to barricade";
+  }
   if (s.patientZeroSpawned && !lastPz) {
     lastPz = true;
     toast("Patient zero is loose. Eliminate every zombie.");
@@ -650,6 +749,20 @@ function drawMinimap(s: Sim, t: number): void {
     }
   }
   void t;
+  // Minigun crate marker (until picked up): pulsing yellow square.
+  const md = s.minigunDrop;
+  if (md && !md.taken) {
+    const r = 3.5 + Math.sin(t * 6) * 1.2;
+    mctx.fillStyle = "#ffd23a";
+    mctx.fillRect((md.x + 200) * sc - r, (md.z + 200) * sc - r, r * 2, r * 2);
+  }
+  // Ammo crates (Easy and Medium only): small green squares for the ones ready to use.
+  if (s.difficulty !== "hard") {
+    mctx.fillStyle = "#7bd45a";
+    map.ammoCrates.forEach((c, i) => {
+      if (s.crateReady(i)) mctx.fillRect((c.x + 200) * sc - 2, (c.z + 200) * sc - 2, 4, 4);
+    });
+  }
   mctx.fillStyle = "#4da3ff";
   for (const b of s.bots) {
     if (!b.alive) continue;
@@ -853,8 +966,9 @@ function frame(now: number): void {
     if (e.type === "hit") {
       const ch = $("crosshair");
       ch.classList.add("hit");
+      ch.classList.toggle("head", !!e.head);
       clearTimeout(hitTimer);
-      hitTimer = window.setTimeout(() => ch.classList.remove("hit"), 130);
+      hitTimer = window.setTimeout(() => ch.classList.remove("hit", "head"), e.head ? 260 : 130);
     }
     if (e.type !== "shot" || !e.weapon) continue;
     kick = 1;
@@ -882,8 +996,23 @@ function frame(now: number): void {
     if (n) m.position.set(n.x, n.y, n.z);
   });
   crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
+  const md = live.minigunDrop;
+  dropGroup.visible = !!md && !md.taken;
+  if (md) {
+    dropGroup.position.set(md.x, md.y, md.z);
+    const chute = dropGroup.getObjectByName("chute");
+    if (chute) chute.visible = !md.landed;
+  }
+  if (live.gear.saved) {
+    minigunAngle += (live.gear.spin / 0.3) * 28 * dt;
+    const pivot = gunModel("minigun").userData.spin as THREE.Object3D | undefined;
+    if (pivot) pivot.rotation.z = minigunAngle;
+  }
   audio.setListener(p.x, p.y + (p.crouch ? EYE_CROUCH : EYE), p.z, p.yaw);
   for (const e of events) {
+    if (e.type === "minigun-drop") toast("MINIGUN DROPPED");
+    if (e.type === "minigun-pickup") toast("MINIGUN: 300 rounds, no reload");
+    if (e.type === "minigun-empty") toast("Minigun empty: loadout restored");
     if (e.type === "ammo" || e.type === "resupply") toast(e.type === "ammo" ? "Ammo crate: weapons and grenade restocked" : "Squad landed: ammo fully resupplied");
   }
   audio.handle(events, p.x, p.y, p.z);
@@ -895,6 +1024,8 @@ function frame(now: number): void {
   city.updateDoors();
   city.updateDetail(p.x, p.z, qp.detailRadius);
   people.update(sim, camera.position.x, camera.position.z, qp.peopleRadius, !thirdPerson, dt);
+  for (const e of events) if (e.type === "shot" && e.slot !== undefined) squad.fired(e.slot);
+  squad.update(sim, dt);
   renderer.render(scene, camera);
   hudT += dt;
   if (hudT > 0.1) {

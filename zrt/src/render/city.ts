@@ -1,6 +1,7 @@
 /** Builds the Downtown scene: merged low-poly buildings, streets, props and instanced doors. */
 import * as THREE from "three";
 import type { Building, MapData, RenderBox } from "../map/types";
+import { CAR_L, CAR_W } from "../map/cars";
 
 function windowTexture(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -178,6 +179,32 @@ export class CityView {
     this.lastOpen = new Float32Array(nd).fill(-1);
     this.lastBar = new Float32Array(nd).fill(-1);
     g.add(this.doorMesh, this.plankMesh);
+
+    // Cars: two instanced boxes (body + cabin) with per-instance colour; 2 draw calls for the whole street.
+    const nc = map.cars.length;
+    if (nc > 0) {
+      const body = new THREE.InstancedMesh(doorGeo, new THREE.MeshLambertMaterial({ color: 0xffffff }), nc);
+      const cabin = new THREE.InstancedMesh(doorGeo, new THREE.MeshLambertMaterial({ color: 0x9fb4c4 }), nc);
+      const m = new THREE.Matrix4();
+      const r = new THREE.Matrix4();
+      const sc = new THREE.Matrix4();
+      const col = new THREE.Color();
+      map.cars.forEach((c, i) => {
+        r.makeRotationY(c.yaw);
+        sc.makeScale(CAR_W, 0.8, CAR_L);
+        m.multiplyMatrices(r, sc);
+        m.setPosition(c.x, 0.4, c.z);
+        body.setMatrixAt(i, m);
+        body.setColorAt(i, col.setHex(c.color));
+        sc.makeScale(CAR_W - 0.1, 0.6, CAR_L * 0.5);
+        m.multiplyMatrices(r, sc);
+        m.setPosition(c.x, 1.1, c.z);
+        cabin.setMatrixAt(i, m);
+      });
+      body.frustumCulled = false;
+      cabin.frustumCulled = false;
+      g.add(body, cabin);
+    }
     this.updateDoors(true);
   }
 

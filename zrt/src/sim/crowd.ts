@@ -53,12 +53,16 @@ export interface Human {
 }
 
 export interface SimEvent {
-  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit";
+  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty";
   x: number;
   y: number;
   z: number;
   /** Weapon id for "shot" events (picks the gunshot sound). */
   weapon?: string;
+  /** "hit" events: the shot was a zombie headshot. */
+  head?: boolean;
+  /** "shot" events fired by a squad bot: its crowd slot (lets the renderer flash that soldier's muzzle). */
+  slot?: number;
 }
 
 export interface CrowdHooks {
@@ -381,7 +385,7 @@ export class Crowd {
   }
 
   /** First actor along a ray (civilians and zombies), limited by world geometry. Returns { index, dist } or null. */
-  raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxD: number): { index: number; dist: number } | null {
+  raycast(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxD: number): { index: number; dist: number; y: number } | null {
     const wall = this.world.rayDistance(ox, oy, oz, dx, dy, dz, maxD);
     for (let t = 0.5; t <= wall; t += 0.4) {
       const x = ox + dx * t;
@@ -396,7 +400,7 @@ export class Crowd {
               if (y < this.y[j] || y > this.y[j] + 1.8) continue;
               const ex = this.x[j] - x;
               const ez = this.z[j] - z;
-              if (ex * ex + ez * ez < 0.3 * 0.3) return { index: j, dist: t };
+              if (ex * ex + ez * ez < 0.3 * 0.3) return { index: j, dist: t, y };
             }
           }
         }
