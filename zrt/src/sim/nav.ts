@@ -22,6 +22,8 @@ export class Nav {
   readonly civDest: Int32Array;
   readonly zombieDest: Int32Array;
   readonly outdoor: Int32Array;
+  /** Outdoor nodes calm civilians may walk to (everything but the road centre-line lattice). */
+  readonly walkOutdoor: Int32Array;
   readonly indoor: Int32Array;
   /** Expansions spent so far (for the stress overlay). */
   expansions = 0;
@@ -59,6 +61,7 @@ export class Nav {
     this.civDest = Int32Array.from(civ);
     this.zombieDest = Int32Array.from(zom);
     this.outdoor = Int32Array.from(out);
+    this.walkOutdoor = Int32Array.from(out.filter((n) => nav.lane[n] !== 1));
     this.indoor = Int32Array.from(ind);
   }
 
@@ -106,7 +109,7 @@ export class Nav {
   }
 
   /** A* from node `a` to node `b`. Civilians treat barricaded doors as walls; zombies path through them (and bash). */
-  findPath(a: number, b: number, zombie: boolean): Int32Array | null {
+  findPath(a: number, b: number, zombie: boolean, calm = false): Int32Array | null {
     if (a === b) return Int32Array.of(a);
     const nav = this.map.nav;
     const doors = this.map.doors;
@@ -137,6 +140,8 @@ export class Nav {
       for (let i = 0; i < adj.length; i += 3) {
         const to = adj[i];
         if (this.closed[to] === run) continue;
+        // Calm civilians stay off the road centre line.
+        if (calm && nav.lane[to] === 1) continue;
         let cost = adj[i + 2];
         const di = adj[i + 1];
         if (di >= 0) {
@@ -157,6 +162,30 @@ export class Nav {
     }
     this.expansions += guard;
     return null;
+  }
+
+  /** Nearest footpath (or plaza / curb) node to an outdoor point, or -1. */
+  nearestWalkNode(x: number, z: number): number {
+    const nav = this.map.nav;
+    const cx = this.ci(x);
+    const cz = this.ci(z);
+    let best = -1;
+    let bd = Infinity;
+    for (let ring = 1; ring <= 4 && best < 0; ring++) {
+      for (let zz = Math.max(0, cz - ring); zz <= Math.min(GW - 1, cz + ring); zz++) {
+        for (let xx = Math.max(0, cx - ring); xx <= Math.min(GW - 1, cx + ring); xx++) {
+          for (const n of this.cells[zz * GW + xx]) {
+            if (nav.lane[n] !== 2 || nav.y[n] > 0.5) continue;
+            const d = Math.hypot(nav.x[n] - x, nav.z[n] - z);
+            if (d < bd) {
+              bd = d;
+              best = n;
+            }
+          }
+        }
+      }
+    }
+    return best;
   }
 
   /** Nearest node on the same level with a clear line, falling back to the plain nearest. */

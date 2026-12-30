@@ -145,6 +145,8 @@ export interface NavData {
   flag: Uint8Array;
   building: Int16Array;
   level: Int8Array;
+  /** Outdoor lane: 0 other, 1 road centre-line lattice (fleeing only), 2 footpath (where calm civilians walk). */
+  lane: Uint8Array;
   /** Flat adjacency per node: [to, door, cost, to, door, cost, ...]. */
   adj: number[][];
   count: number;

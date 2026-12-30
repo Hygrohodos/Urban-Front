@@ -15,6 +15,9 @@ import {
   TOUCH_RADIUS,
   ZOMBIE_BASH_DPS,
   ZOMBIE_BITE_COOLDOWN,
+  ZOMBIE_BODY_CLEAR,
+  ZOMBIE_FAN,
+  ZOMBIE_SPACING,
   ZOMBIE_HP,
   ZOMBIE_REACH,
   ZOMBIE_SPEED,
@@ -22,6 +25,7 @@ import {
   type Difficulty,
 } from "../config";
 import { mulberry32 } from "../rng";
+import { FOOT_WOBBLE } from "../map/footpath";
 import type { World } from "../map/world";
 import type { Nav } from "./nav";
 
@@ -117,6 +121,11 @@ export class Crowd {
   passedDoor: Int16Array;
   reqDest: Int32Array;
   lastT: Float32Array;
+  /** Per-walker footpath wobble (m, sideways of the node line) and calm walking speed multiplier. */
+  lat: Float32Array;
+  spd: Float32Array;
+  /** Seconds left in a short stroll-stop (the walker keeps its route). */
+  pause: Float32Array;
   path: (Int32Array | null)[];
   private queue: number[] = [];
   private free: number[] = [];
@@ -177,6 +186,9 @@ export class Crowd {
     this.passedDoor = new Int16Array(n).fill(-1);
     this.reqDest = new Int32Array(n).fill(-1);
     this.lastT = new Float32Array(n);
+    this.lat = new Float32Array(n);
+    this.spd = new Float32Array(n).fill(1);
+    this.pause = new Float32Array(n);
     this.path = new Array(n).fill(null);
     this.civGrid = new Grid(n);
     this.zomGrid = new Grid(n);
@@ -207,6 +219,14 @@ export class Crowd {
     this.lastT[i] = this.time;
     this.speed[i] = 0;
     this.biteCd[i] = 0;
+    this.stroll(i);
+  }
+
+  /** Give a walker its own sideways wobble and pace so the crowd never moves in perfect single file. */
+  private stroll(i: number): void {
+    this.lat[i] = (this.rnd() * 2 - 1) * FOOT_WOBBLE;
+    this.spd[i] = 0.85 + this.rnd() * 0.3;
+    this.pause[i] = 0;
   }
 
   /** Spawn a civilian at an explicit position (tests / scripted). Returns the actor index or -1. */
@@ -230,6 +250,7 @@ export class Crowd {
     this.lastNode[i] = this.nav.nearestNode(x, y, z);
     this.prevNode[i] = this.lastNode[i];
     this.speed[i] = 0;
+    this.stroll(i);
     this.civAlive++;
     return i;
   }
@@ -248,6 +269,7 @@ export class Crowd {
     this.passedDoor[i] = -1;
     this.stuck[i] = 0;
     this.speed[i] = 0;
+    this.lat[i] = 0;
     this.lastNode[i] = this.nav.nearestNode(x, y, z);
     this.prevNode[i] = this.lastNode[i];
     return i;
@@ -276,11 +298,11 @@ export class Crowd {
       const i = this.alloc();
       if (i < 0) return;
       const outdoor = this.rnd() < 0.6;
-      const arr = outdoor ? nav.outdoor : nav.indoor;
+      const arr = outdoor ? nav.walkOutdoor : nav.indoor;
       const node = arr[Math.floor(this.rnd() * arr.length)];
       this.kind[i] = KIND_CIV;
       this.state[i] = C_WAIT;
-      this.place(i, node, outdoor ? 6 : 2);
+      this.place(i, node, outdoor ? 1.6 : 2);
       this.timer[i] = this.rnd() * 6;
       this.tint[i] = Math.floor(this.rnd() * 8);
       this.civAlive++;
@@ -456,8 +478,14 @@ export class Crowd {
       const dx = this.x[i] - this.px;
       const dz = this.z[i] - this.pz;
       const isNear = dx * dx + dz * dz < this.nearRadius * this.nearRadius;
-      const start = isNear ? this.nav.nearestNode(this.x[i], this.y[i], this.z[i]) : this.lastNode[i];
-      const p = start >= 0 ? this.nav.findPath(start, dest, zombie) : null;
+      let start = isNear ? this.nav.nearestNode(this.x[i], this.y[i], this.z[i]) : this.lastNode[i];
+      // Calm civilians stay off the road: from a road node (or a spot in the road) they head for the nearest footpath.
+      const calm = this.kind[i] === KIND_CIV && this.state[i] !== C_FLEE;
+      if (calm && this.y[i] < 0.5 && (start < 0 || this.nav.map.nav.lane[start] === 1)) {
+        const w = this.nav.nearestWalkNode(this.x[i], this.z[i]);
+        if (w >= 0) start = w;
+      }
+      const p = start >= 0 ? this.nav.findPath(start, dest, zombie, calm) : null;
       if (p && p.length > 0) {
         this.path[i] = p;
         this.pathI[i] = p.length > 1 && !isNear ? 1 : 0;
@@ -504,7 +532,10 @@ export class Crowd {
       }
       this.lastT[i] = time;
       if (k === KIND_CIV) this.stepCivilian(i, step, near);
-      else if (k === KIND_ZOMBIE) this.stepZombie(i, step, near, player, bots);
+      else if (k === KIND_ZOMBIE) {
+        this.stepZombie(i, step, near, player, bots);
+        this.separateZombie(i, player, bots);
+      }
     }
     this.processQueue(true);
   }
@@ -551,6 +582,23 @@ export class Crowd {
       dx = tx - this.x[i];
       dz = tz - this.z[i];
       d = Math.hypot(dx, dz);
+    }
+    // Footpath walkers keep their own sideways offset from the node line (fading out as they reach the node).
+    if (this.kind[i] === KIND_CIV && this.lat[i] !== 0 && nav.lane[node] === 2) {
+      const pn = this.prevNode[i];
+      if (pn >= 0 && pn !== node && nav.lane[pn] === 2) {
+        const ex = nav.x[node] - nav.x[pn];
+        const ez = nav.z[node] - nav.z[pn];
+        const el = Math.hypot(ex, ez);
+        if (el > 0.5) {
+          const k = (this.lat[i] * Math.min(1, d / 3)) / el;
+          tx += ez * k;
+          tz -= ex * k;
+          dx = tx - this.x[i];
+          dz = tz - this.z[i];
+          d = Math.hypot(dx, dz);
+        }
+      }
     }
     // Door on this edge: open it, or bash it if it is barricaded / shut against zombies.
     const di = this.edgeDoor[i];
@@ -661,8 +709,52 @@ export class Crowd {
     const d = Math.hypot(dx, dz);
     if (d < 0.05) return d;
     const s = Math.min(speed * dt, d);
-    const mx = (dx / d) * s;
-    const mz = (dz / d) * s;
+    let ux = dx / d;
+    let uz = dz / d;
+    if (zombie) {
+      // Fan out: lean away from zombies crowding the line to the target (speed is unchanged, only the heading).
+      const cx = Grid.cell(this.x[i]);
+      const cz = Grid.cell(this.z[i]);
+      let sx = 0;
+      let sz = 0;
+      for (let zz = Math.max(0, cz - 1); zz <= Math.min(GRID_W - 1, cz + 1); zz++) {
+        for (let xx = Math.max(0, cx - 1); xx <= Math.min(GRID_W - 1, cx + 1); xx++) {
+          for (let j = this.zomGrid.head[zz * GRID_W + xx]; j !== -1; j = this.zomGrid.next[j]) {
+            if (j === i || this.kind[j] !== KIND_ZOMBIE || Math.abs(this.y[i] - this.y[j]) > 1.5) continue;
+            const ex = this.x[i] - this.x[j];
+            const ez = this.z[i] - this.z[j];
+            const e2 = ex * ex + ez * ez;
+            if (e2 >= ZOMBIE_FAN * ZOMBIE_FAN) continue;
+            const e = Math.sqrt(e2);
+            const w = (ZOMBIE_FAN - e) / ZOMBIE_FAN;
+            if (e < 1e-3) {
+              sx += -uz * w * 2;
+              sz += ux * w * 2;
+              continue;
+            }
+            let ax = ex / e;
+            let az = ez / e;
+            // Dead ahead or behind: slide to one side (alternating by index) rather than shoving straight back.
+            if (Math.abs(ax * ux + az * uz) > 0.8) {
+              const sgn = i & 1 ? 1 : -1;
+              ax = -uz * sgn;
+              az = ux * sgn;
+            }
+            sx += ax * w * 1.6;
+            sz += az * w * 1.6;
+          }
+        }
+      }
+      if (sx !== 0 || sz !== 0) {
+        const hx = ux + sx;
+        const hz = uz + sz;
+        const hl = Math.hypot(hx, hz) || 1;
+        ux = hx / hl;
+        uz = hz / hl;
+      }
+    }
+    const mx = ux * s;
+    const mz = uz * s;
     this.world.moveCircle(this.x[i], this.z[i], this.y[i], mx, mz, 0.3, this.out);
     const moved = Math.hypot(this.out.x - this.x[i], this.out.z - this.z[i]);
     this.x[i] = this.out.x;
@@ -708,10 +800,32 @@ export class Crowd {
       if (this.timer[i] <= 0) {
         this.state[i] = C_WALK;
         const indoor = this.rnd() < 0.4;
-        const arr = indoor ? this.nav.indoor : this.nav.outdoor;
+        const arr = indoor ? this.nav.indoor : this.nav.walkOutdoor;
+        this.stroll(i);
         this.requestPath(i, arr[Math.floor(this.rnd() * arr.length)]);
       }
       return;
+    }
+    if (state === C_WALK) {
+      // Strolling: the odd stop to look around, and the odd change of mind.
+      if (this.pause[i] > 0) {
+        this.pause[i] -= dt;
+        this.speed[i] = 0;
+        return;
+      }
+      const roll = this.rnd();
+      if (roll < dt * 0.03) {
+        this.pause[i] = 0.8 + this.rnd() * 2.2;
+        this.speed[i] = 0;
+        return;
+      }
+      if (roll > 1 - dt * 0.006 && this.path[i]) {
+        this.path[i] = null;
+        this.state[i] = C_WAIT;
+        this.timer[i] = 0.4 + this.rnd() * 1.2;
+        this.speed[i] = 0;
+        return;
+      }
     }
     // Walking or fleeing along a path.
     if (!this.path[i]) {
@@ -723,7 +837,7 @@ export class Crowd {
       return;
     }
     const flee = state === C_FLEE;
-    const r = this.moveAlongPath(i, dt, flee ? CIV_SPEED : CIV_WALK, near, false);
+    const r = this.moveAlongPath(i, dt, flee ? CIV_SPEED : CIV_WALK * this.spd[i], near, false);
     if (r === "blocked") {
       const p = this.path[i]!;
       this.requestPath(i, p[p.length - 1]);
@@ -878,6 +992,73 @@ export class Crowd {
         this.timer[i] = 1 + this.rnd() * 5;
       }
     }
+  }
+
+  /**
+   * Hard overlap resolution for one zombie: push it out of other zombies (min spacing ZOMBIE_SPACING), the player and
+   * squad bots. Uses the zombie grid (3x3 cells), so the cost is linear in the crowd. Civilians are not pushed: a
+   * zombie touching one turns it on the spot.
+   */
+  private separateZombie(i: number, player: Human, bots: Human[]): void {
+    if (this.kind[i] !== KIND_ZOMBIE) return;
+    const xi = this.x[i];
+    const zi = this.z[i];
+    const yi = this.y[i];
+    let px = 0;
+    let pz = 0;
+    const cx = Grid.cell(xi);
+    const cz = Grid.cell(zi);
+    for (let zz = Math.max(0, cz - 1); zz <= Math.min(GRID_W - 1, cz + 1); zz++) {
+      for (let xx = Math.max(0, cx - 1); xx <= Math.min(GRID_W - 1, cx + 1); xx++) {
+        for (let j = this.zomGrid.head[zz * GRID_W + xx]; j !== -1; j = this.zomGrid.next[j]) {
+          if (j === i || this.kind[j] !== KIND_ZOMBIE || Math.abs(yi - this.y[j]) > 1.5) continue;
+          let dx = xi - this.x[j];
+          let dz = zi - this.z[j];
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= ZOMBIE_SPACING * ZOMBIE_SPACING) continue;
+          let d = Math.sqrt(d2);
+          if (d < 1e-3) {
+            // Exactly on top of each other: split along a direction unique to this pair.
+            const ang = (i * 2.399963 + j * 1.618) % (Math.PI * 2);
+            dx = Math.cos(ang);
+            dz = Math.sin(ang);
+            d = 0;
+          } else {
+            dx /= d;
+            dz /= d;
+          }
+          const push = (ZOMBIE_SPACING - d) * 0.75;
+          px += dx * push;
+          pz += dz * push;
+        }
+      }
+    }
+    const away = (ox: number, oy: number, oz: number): void => {
+      if (Math.abs(yi - oy) > 1.5) return;
+      const dx = xi - ox;
+      const dz = zi - oz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= ZOMBIE_BODY_CLEAR * ZOMBIE_BODY_CLEAR) return;
+      const d = Math.sqrt(d2);
+      if (d < 1e-3) {
+        px += ZOMBIE_BODY_CLEAR;
+        return;
+      }
+      px += (dx / d) * (ZOMBIE_BODY_CLEAR - d);
+      pz += (dz / d) * (ZOMBIE_BODY_CLEAR - d);
+    };
+    if (player.alive) away(player.x, player.y, player.z);
+    for (let b = 0; b < bots.length; b++) if (bots[b].alive) away(bots[b].x, bots[b].y, bots[b].z);
+    if (px === 0 && pz === 0) return;
+    const m = Math.hypot(px, pz);
+    if (m > 0.5) {
+      px *= 0.5 / m;
+      pz *= 0.5 / m;
+    }
+    this.world.moveCircle(xi, zi, yi, px, pz, 0.3, this.out);
+    this.x[i] = this.out.x;
+    this.z[i] = this.out.z;
+    this.y[i] = this.world.groundY(this.x[i], this.z[i], yi, 0.7);
   }
 
   private zombieNextWander(i: number): void {

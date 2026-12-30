@@ -23,6 +23,11 @@ export const PLAYER_MAX_HP = 100;
 export const ZOMBIE_HP = 100;
 export const ZOMBIE_BITE_COOLDOWN = 0.9;
 export const ZOMBIE_REACH = 1.25;
+/** Zombies keep at least this far between centres (hard push-apart), and lean away from each other inside the fan radius. */
+export const ZOMBIE_SPACING = 0.78;
+export const ZOMBIE_FAN = 1.6;
+/** Zombies are kept this far from the player and squad bots' centres. */
+export const ZOMBIE_BODY_CLEAR = 0.7;
 
 export const MISSION_BASE_COINS = 200;
 export const FRIENDLY_FIRE_COIN_PENALTY = 3;

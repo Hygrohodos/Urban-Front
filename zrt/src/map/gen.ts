@@ -16,6 +16,7 @@
  */
 import { mulberry32 } from "../rng";
 import { CAR_H, carAabb, placeCars } from "./cars";
+import { FOOT_LATERAL, STREET_CENTERS } from "./footpath";
 import type {
   Block,
   Box,
@@ -60,6 +61,7 @@ class Gen {
   nflag: number[] = [];
   nbld: number[] = [];
   nlevel: number[] = [];
+  nlane: number[] = [];
   adj: number[][] = [];
 
   node(x: number, y: number, z: number, flag: number, b: number, level: number): number {
@@ -69,6 +71,7 @@ class Gen {
     this.nflag.push(flag);
     this.nbld.push(b);
     this.nlevel.push(level);
+    this.nlane.push(0);
     this.adj.push([]);
     return this.nx.length - 1;
   }
@@ -518,14 +521,17 @@ export function generateMap(seed = 20260101): MapData {
   const rnd = mulberry32(seed);
   const g = new Gen();
   const blocks: Block[] = [];
-  const streetCenters = [-192, -96, 0, 96, 192];
+  const streetCenters = STREET_CENTERS;
 
   // Street lattice nodes: every street line carries a node each 24 m; intersections are shared.
   const N = 17;
   const lat: number[][] = Array.from({ length: N }, () => Array(N).fill(-1));
   for (let i = 0; i < N; i++) {
     for (let j = 0; j < N; j++) {
-      if (i % 4 === 0 || j % 4 === 0) lat[i][j] = g.node(latCoord(i), 0, latCoord(j), 0, -1, 0);
+      if (i % 4 === 0 || j % 4 === 0) {
+        lat[i][j] = g.node(latCoord(i), 0, latCoord(j), 0, -1, 0);
+        g.nlane[lat[i][j]] = 1;
+      }
     }
   }
   for (let i = 0; i < N; i++) {
@@ -535,6 +541,54 @@ export function generateMap(seed = 20260101): MapData {
       if (j + 1 < N && lat[i][j + 1] >= 0 && i % 4 === 0) g.link(lat[i][j], lat[i][j + 1]);
     }
   }
+  // Footpath graph: a node line FOOT_LATERAL either side of every street centre line (mid-block nodes every 24 m),
+  // joined across the street only between the corner nodes of an intersection, so crossings are square to the road.
+  const walkNodes: number[] = [];
+  const footMemo = new Map<string, number>();
+  const footNode = (x: number, z: number): number => {
+    const key = Math.round(x * 10) + "," + Math.round(z * 10);
+    let n = footMemo.get(key);
+    if (n === undefined) {
+      n = g.node(x, 0, z, 0, -1, 0);
+      g.nlane[n] = 2;
+      footMemo.set(key, n);
+      walkNodes.push(n);
+    }
+    return n;
+  };
+  for (const axis of [0, 1]) {
+    for (const L of streetCenters) {
+      for (const side of [-1, 1]) {
+        const off = L + side * FOOT_LATERAL;
+        if (Math.abs(off) > 197) continue;
+        const ts: number[] = [];
+        for (let j = 0; j < streetCenters.length; j++) {
+          const M = streetCenters[j];
+          for (const t of [M - FOOT_LATERAL, M + FOOT_LATERAL]) if (Math.abs(t) <= 197) ts.push(t);
+          if (j + 1 < streetCenters.length) for (const k of [24, 48, 72]) ts.push(M + k);
+        }
+        ts.sort((a, b) => a - b);
+        let prev = -1;
+        for (const t of ts) {
+          const n = axis === 0 ? footNode(off, t) : footNode(t, off);
+          if (prev >= 0) g.link(prev, n);
+          prev = n;
+        }
+      }
+    }
+  }
+  /** Link a node to its nearest footpath nodes (so calm walkers can reach it without touching the road). */
+  const linkToFoot = (n: number, maxD: number, sameSide = false): void => {
+    const near = walkNodes
+      .filter((w) => w !== n)
+      .map((w) => ({ w, d: Math.hypot(g.nx[w] - g.nx[n], g.nz[w] - g.nz[n]) }))
+      .filter((o) => o.d < maxD)
+      // Kerb nodes only join the pavement on their own side of the street (no mid-block crossings).
+      .filter((o) => !sameSide || Math.min(Math.abs(g.nx[o.w] - g.nx[n]), Math.abs(g.nz[o.w] - g.nz[n])) < 1.6)
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 2);
+    for (const o of near) g.link(n, o.w);
+  };
   const nearestLat = (x: number, z: number): number => {
     let best = -1;
     let bd = Infinity;
@@ -589,6 +643,7 @@ export function generateMap(seed = 20260101): MapData {
                 c.reduce((p, q) => (Math.hypot(g.nx[q] - g.nx[n], g.nz[q] - g.nz[n]) < Math.hypot(g.nx[p] - g.nx[n], g.nz[p] - g.nz[n]) ? q : p));
               if (sx !== null) g.link(n, closest(onStreet(1, sx, g.nz[n])));
               if (sz !== null) g.link(n, closest(onStreet(0, sz, g.nx[n])));
+              linkToFoot(n, 24);
             }
           }
         }
@@ -644,7 +699,9 @@ export function generateMap(seed = 20260101): MapData {
       street = onStreet(1, p.bx1 + 8, fz);
     }
     const curb = g.node(cx, 0, cz, 0, -1, 0);
+    g.nlane[curb] = 2;
     g.link(p.frontNode, curb);
+    linkToFoot(curb, 30, true);
     for (const s of street) g.link(curb, s);
   }
   void nearestLat;
@@ -656,6 +713,7 @@ export function generateMap(seed = 20260101): MapData {
     flag: Uint8Array.from(g.nflag),
     building: Int16Array.from(g.nbld),
     level: Int8Array.from(g.nlevel),
+    lane: Uint8Array.from(g.nlane),
     adj: g.adj,
     count: g.nx.length,
   };
