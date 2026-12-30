@@ -83,7 +83,7 @@ try {
     check(landed, "reinforcement landed");
     const r = sim.gear.weapons[0];
     check(r.mag === WEAPONS.rifle.mag && r.reserve === WEAPONS.rifle.reserve, "landing refills the rifle completely");
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].reserve), "landing refills every weapon");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].reserve)), "landing refills every weapon");
     check(sim.gear.grenades >= 3, "landing restores grenades");
   }
 
@@ -102,7 +102,7 @@ try {
     sim.player.z = c.z;
     sim.player.y = c.y;
     sim.update(1 / 60, idle);
-    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === WEAPONS[w.id].maxReserve), "walking over a crate refills every weapon");
+    check(sim.gear.weapons.every((w) => w.mag === WEAPONS[w.id].mag && w.reserve === (w.id === "sidearm" ? Infinity : WEAPONS[w.id].maxReserve)), "walking over a crate refills every weapon");
     check(!sim.crateReady(0), "the crate is spent after a pickup");
   }
 
@@ -144,6 +144,35 @@ try {
     check(c2.kind[v] === 0 && c2.civKilled === 1, "blast kills a civilian and counts as friendly fire");
     sim2.blast(0, 0.2, 0);
     check(c2.kind[z] === 0, "a second blast kills the zombie");
+  }
+
+  // --- Service pistol: always carried, unlimited reserve, swap reaches it --------------------------------------------------
+  {
+    const g = gearMod.makeGear();
+    check(g.weapons.some((w) => w.id === "sidearm"), "the loadout always includes the pistol");
+    check(WEAPONS.sidearm.damage === 22 && WEAPONS.sidearm.mag === 12 && !WEAPONS.sidearm.automatic, "pistol is Urban Front's: 22 damage, 12 rounds, semi-auto");
+    const pi = g.weapons.findIndex((w) => w.id === "sidearm");
+    let seen = false;
+    for (let i = 0; i < g.weapons.length; i++) {
+      gearMod.switchWeapon(g);
+      if (gearMod.currentWeapon(g).id === "sidearm") seen = true;
+    }
+    check(seen, "the swap cycle reaches the pistol");
+    gearMod.switchWeapon(g, pi);
+    check(gearMod.currentWeapon(g).reserve === Infinity, "pistol reserve is unlimited (HUD shows 12 / ∞)");
+    let shots = 0;
+    let trig = false;
+    for (let i = 0; i < 60 * 120 && shots < 150; i++) {
+      trig = !trig; // pull and release so the semi-auto fires every time
+      shots += gearMod.tickGear(g, 1 / 60, trig).shots;
+    }
+    check(shots >= 150, `pistol fired ${shots} rounds with reloads and never ran dry`);
+    check(gearMod.currentWeapon(g).reserve === Infinity, "reloading never lowers the pistol reserve");
+    gearMod.resupply(g);
+    check(gearMod.currentWeapon(g).reserve === Infinity, "resupply keeps it unlimited");
+    gearMod.currentWeapon(g).reserve = 0;
+    gearMod.crateRefill(g);
+    check(gearMod.currentWeapon(g).reserve === Infinity, "a crate never caps the pistol reserve");
   }
 } finally {
   await t.server.close();
