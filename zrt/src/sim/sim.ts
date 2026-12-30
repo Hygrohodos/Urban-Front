@@ -496,10 +496,11 @@ export class Sim {
       const gy = this.world.groundY(n.x, n.z, n.y, 0.6) + 0.19;
       if (n.y <= gy) {
         n.y = gy;
-        if (n.vy < 0) n.vy *= -0.4;
-        if (Math.abs(n.vy) < 1) n.vy = 0;
-        n.vx *= 0.82;
-        n.vz *= 0.82;
+        // Urban Front's ground bounce: vy flips at 0.42, horizontal speed x0.72 per bounce.
+        n.vy = Math.abs(n.vy) * 0.42;
+        if (n.vy < 0.8) n.vy = 0;
+        n.vx *= 0.72;
+        n.vz *= 0.72;
       }
     }
     for (const n of this.grenades) if (n.fuse <= 0) this.blast(n.x, n.y, n.z);

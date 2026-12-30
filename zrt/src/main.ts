@@ -14,6 +14,8 @@ import { WEAPONS } from "../../src/data";
 import { PRIMARIES, buyWeapon, equipWeapon, loadArmory, loadoutWeapons, saveArmory, statBars } from "./armory";
 import { gunSpec } from "../../src/guns";
 import type { WeaponId } from "../../src/types";
+import { makeGrenadeMesh, makeResupplyStation } from "../../src/models";
+import { Fx } from "../../src/fx";
 
 declare global {
   interface Window {
@@ -115,13 +117,10 @@ let hitTimer = 0;
 let minigunAngle = 0;
 
 // Ammo crates (one in every sixth building) and live grenades.
-const crateMeshes: THREE.Mesh[] = [];
+const crateMeshes: THREE.Group[] = [];
 for (const c of map.ammoCrates) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.45, 0.5), new THREE.MeshLambertMaterial({ color: 0x5b6b3a }));
-  m.position.set(c.x, c.y + 0.23, c.z);
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.08, 0.52), new THREE.MeshBasicMaterial({ color: 0xe6c84a }));
-  stripe.position.y = 0.08;
-  m.add(stripe);
+  const m = makeResupplyStation(); // Urban Front's resupply point model
+  m.position.set(c.x, c.y, c.z);
   scene.add(m);
   crateMeshes.push(m);
 }
@@ -144,9 +143,72 @@ dropGroup.visible = false;
   dropGroup.add(box, band, chute, beacon);
   scene.add(dropGroup);
 }
-const nadeMeshes: THREE.Mesh[] = [];
-const nadeGeo = new THREE.SphereGeometry(0.1, 8, 6);
-const nadeMat = new THREE.MeshLambertMaterial({ color: 0x3d4a2e });
+// Urban Front's grenade model, spin, explosion particles/fireball and camera shake.
+const nadeMeshes: THREE.Group[] = [];
+const fx = new Fx(settings.quality === "high" ? 1 : settings.quality === "medium" ? 0.7 : 0.35);
+scene.add(fx.group);
+interface BlastFx {
+  fire: THREE.Mesh;
+  core: THREE.Mesh;
+  smoke: THREE.Mesh;
+  life: number;
+}
+const blastFx: BlastFx[] = [];
+let shake = 0;
+let throwKick = 0;
+const NADE_FX_RADIUS = 4.6;
+function spawnBlast(x: number, y: number, z: number, px: number, py: number, pz: number): void {
+  const r = NADE_FX_RADIUS;
+  const gy = Math.max(0, sim ? sim.world.groundY(x, z, y, 3) : 0);
+  fx.explosion(x, y, z, r, gy);
+  const fire = new THREE.Mesh(
+    new THREE.SphereGeometry(Math.max(1.05, r * 0.38), 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffb15a, transparent: true, opacity: 0.88 }),
+  );
+  fire.position.set(x, y + 0.4, z);
+  const core = new THREE.Mesh(
+    new THREE.SphereGeometry(Math.max(0.55, r * 0.2), 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xfff1b0, transparent: true, opacity: 0.92 }),
+  );
+  core.position.set(x, y + 0.6, z);
+  const smoke = new THREE.Mesh(
+    new THREE.SphereGeometry(Math.max(0.7, r * 0.26), 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0x3a3d42, transparent: true, opacity: 0.55 }),
+  );
+  smoke.position.set(x, y + 1.1, z);
+  scene.add(fire, core, smoke);
+  blastFx.push({ fire, core, smoke, life: 0.62 });
+  const d = Math.hypot(px - x, py + 1.2 - y, pz - z);
+  const amp = Math.max(0, 1 - d / 42) * Math.min(1.3, 0.45 + r * 0.14);
+  shake = Math.min(1.4, Math.max(shake, amp));
+}
+function updateBlastFx(dt: number): void {
+  fx.update(dt);
+  for (const b of blastFx) {
+    b.life -= dt;
+    const t = 1 - Math.max(0, b.life) / 0.62;
+    b.fire.scale.setScalar(0.72 + t * 1.15);
+    b.core.scale.setScalar(0.85 + t * 0.7);
+    b.smoke.scale.setScalar(0.8 + t * 1.6);
+    b.smoke.position.y += dt * 1.6;
+    (b.fire.material as THREE.MeshBasicMaterial).opacity = 0.88 * (1 - t);
+    (b.core.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.92 * (1 - t * 1.15));
+    (b.smoke.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - t * 0.7);
+  }
+  for (let i = blastFx.length - 1; i >= 0; i--) {
+    const b = blastFx[i];
+    if (b.life > 0) continue;
+    scene.remove(b.fire, b.core, b.smoke);
+    for (const m of [b.fire, b.core, b.smoke]) {
+      m.geometry.dispose();
+      (m.material as THREE.Material).dispose();
+    }
+    blastFx.splice(i, 1);
+  }
+  shake *= Math.exp(-5.5 * dt);
+  if (shake < 0.01) shake = 0;
+  throwKick = Math.max(0, throwKick - dt * 4);
+}
 
 function applyQuality(): void {
   const qp = qualityParams(settings.quality);
@@ -889,7 +951,10 @@ function placeCamera(s: Sim): void {
   const dip = reloadFrac > 0 ? Math.sin(Math.min(1, reloadFrac) * Math.PI) * 0.18 : 0;
   kick = Math.max(0, kick - 0.016 * 9);
   flash.visible = kick > 0.6 && !thirdPerson;
-  viewmodel.position.set(0.18 * (1 - s.ads), -0.2 + 0.08 * s.ads - dip, -0.45 + kick * 0.05);
+  // Throw pose: the gun dips and tilts away while the grenade leaves the hand (Urban Front has no separate throw pose).
+  const tk = Math.sin(Math.min(1, throwKick) * Math.PI);
+  viewmodel.position.set(0.18 * (1 - s.ads), -0.2 + 0.08 * s.ads - dip - tk * 0.22, -0.45 + kick * 0.05);
+  viewmodel.rotation.x = -tk * 0.5;
   const gm = gunModel(id);
   for (const m of gm.userData.mags as THREE.Mesh[]) m.position.y = (m.userData.baseY as number) - (reloadFrac > 0.1 && reloadFrac < 0.7 ? 0.12 : 0);
   if (!thirdPerson) {
@@ -912,6 +977,13 @@ function placeCamera(s: Sim): void {
     camera.position.set(tx, Math.max(0.3, ty), tz);
   }
   camera.rotation.set(p.pitch, p.yaw, 0);
+  if (shake > 0) {
+    // Urban Front's explosion shake.
+    camera.position.x += (Math.random() - 0.5) * 0.22 * shake;
+    camera.position.y += (Math.random() - 0.5) * 0.22 * shake;
+    camera.position.z += (Math.random() - 0.5) * 0.22 * shake;
+    camera.rotation.z = (Math.random() - 0.5) * 0.05 * shake;
+  }
 }
 
 // ------------------------------------------------------------------ main loop
@@ -985,7 +1057,7 @@ function frame(now: number): void {
   }
   // Live grenades and ammo crates.
   while (nadeMeshes.length < sim.grenades.length) {
-    const m = new THREE.Mesh(nadeGeo, nadeMat);
+    const m = makeGrenadeMesh();
     scene.add(m);
     nadeMeshes.push(m);
   }
@@ -993,8 +1065,17 @@ function frame(now: number): void {
   nadeMeshes.forEach((m, i) => {
     const n = live.grenades[i];
     m.visible = !!n;
-    if (n) m.position.set(n.x, n.y, n.z);
+    if (n) {
+      m.position.set(n.x, n.y, n.z);
+      m.rotation.x += dt * 8; // Urban Front's tumble
+      m.rotation.z += dt * 5;
+    }
   });
+  for (const e of events) {
+    if (e.type === "throw") throwKick = 1;
+    if (e.type === "blast") spawnBlast(e.x, e.y + 0.4, e.z, p.x, p.y, p.z);
+  }
+  updateBlastFx(dt);
   crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
   const md = live.minigunDrop;
   dropGroup.visible = !!md && !md.taken;
@@ -1066,6 +1147,8 @@ window.__ZRT__ = {
   get sim() {
     return sim;
   },
+  /** Test hooks: live grenade meshes, blast effects, camera shake. */
+  fxState: () => ({ nadeMeshes: nadeMeshes.filter((m) => m.visible).length, blasts: blastFx.length, shake, nadeInScene: nadeMeshes.every((m) => m.parent === scene) }),
   start: (difficulty?: Difficulty, population?: number, stress?: boolean) => {
     if (difficulty) settings.difficulty = difficulty;
     if (population) settings.population = population;
