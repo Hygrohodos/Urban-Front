@@ -705,6 +705,13 @@ function updateHud(s: Sim): void {
   $("ammo-mag").textContent = String(w.mag);
   $("ammo-res").textContent = w.id === "minigun" ? "belt" : Number.isFinite(w.reserve) ? String(w.reserve) : "∞";
   $("btn-crouch").classList.toggle("disabled", !!s.gear.saved);
+  // SWAP label = the weapon it will switch to; locked while the minigun belt is held (Urban Front: no swapping).
+  const swapLocked = !!s.gear.saved || s.gear.weapons.length < 2;
+  const nextW = s.gear.weapons[(s.gear.slot + 1) % s.gear.weapons.length];
+  const swapTxt = swapLocked ? "LOCK" : WEAPONS[nextW.id].name.replace(/^Service /, "").toUpperCase().slice(0, 7);
+  const swapBtn = $("btn-swap");
+  if (swapBtn.textContent !== swapTxt) swapBtn.textContent = swapTxt;
+  swapBtn.classList.toggle("disabled", swapLocked);
   $("ammo-nade").textContent = String(s.gear.grenades);
   $("ammo").classList.toggle("low", w.mag <= Math.ceil(def.mag * 0.25));
   const cand = s.barricadeCandidate;
