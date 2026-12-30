@@ -31,6 +31,9 @@ import { Crowd, KIND_CIV, KIND_ZOMBIE, type Human, type SimEvent } from "./crowd
 import {
   GRAVITY,
   NADE_BLAST,
+  NADE_CENTER_DAMAGE,
+  NADE_EDGE_DAMAGE,
+  NADE_KILL_RADIUS,
   NADE_DAMAGE,
   NADE_FUSE_MIN,
   NADE_FUSE_SPAN,
@@ -518,7 +521,13 @@ export class Sim {
       const d = Math.hypot(c.x[i] - x, c.z[i] - z);
       if (d > NADE_BLAST || Math.abs(c.y[i] + 1 - y) > 3) continue;
       if (!this.world.los(x, y + 0.4, z, c.x[i], c.y[i] + 1, c.z[i])) continue;
-      c.damage(i, NADE_DAMAGE * (1 - 0.6 * (d / NADE_BLAST)));
+      if (k === KIND_ZOMBIE) {
+        if (d <= NADE_KILL_RADIUS) c.damage(i, 1e9);
+        else {
+          const t = (d - NADE_KILL_RADIUS) / (NADE_BLAST - NADE_KILL_RADIUS);
+          c.damage(i, NADE_CENTER_DAMAGE + (NADE_EDGE_DAMAGE - NADE_CENTER_DAMAGE) * t);
+        }
+      } else c.damage(i, NADE_DAMAGE * (1 - 0.6 * (d / NADE_BLAST)));
     }
     const p = this.player;
     const dp = Math.hypot(p.x - x, p.z - z);

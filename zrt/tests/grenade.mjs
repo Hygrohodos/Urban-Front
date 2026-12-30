@@ -3,6 +3,80 @@
 // Skips if no Chromium. Run: node zrt/tests/grenade.mjs
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
+import { loadSim } from "./_load.mjs";
+
+// ---- Headless blast rules (no browser): 8 m blast, zombies within 5 m die outright, 5-8 m falls off 100 -> 50. ----
+{
+  const t = await loadSim();
+  const sbad = (m) => {
+    console.error("grenade test FAILED: " + m);
+    process.exitCode = 1;
+  };
+  try {
+    const { Sim } = await t.load("/zrt/src/sim/sim.ts");
+    const G = await t.load("/zrt/src/sim/gear.ts");
+    const { KIND_ZOMBIE } = await t.load("/zrt/src/sim/crowd.ts");
+    const map = t.gen.generateMap();
+    if (G.NADE_BLAST !== 8) sbad(`NADE_BLAST is ${G.NADE_BLAST}, expected 8`);
+    if (G.NADE_START !== 3 || G.NADE_CAP !== 3) sbad("grenade start/cap must stay 3/3");
+    const sim = new Sim({ difficulty: "medium", population: 0, map, seed: 4 });
+    sim.patientZeroSpawned = true;
+    const c = sim.crowd;
+    // Find open ground where every test point has a clear line to the blast.
+    const cands = [];
+    for (const cr of map.ammoCrates) if (!cr.indoor) cands.push([cr.x + 0.5, cr.z + 0.5]);
+    for (let x = -150; x <= 150; x += 15) for (let z = -150; z <= 150; z += 15) cands.push([x, z]);
+    const ring = [];
+    for (let k = 0; k < 6; k++) ring.push([Math.cos((k / 6) * Math.PI * 2) * (1.5 + (k % 3) * 1.5), Math.sin((k / 6) * Math.PI * 2) * (1.5 + (k % 3) * 1.5)]);
+    ring[5] = [4.9, 0];
+    const edge = [7, 0];
+    let spot = null;
+    for (const [cx, cz] of cands) {
+      const pts = [...ring, edge].map(([dx, dz]) => [cx + dx, cz + dz]);
+      if (pts.every(([x, z]) => Math.abs(sim.world.groundY(x, z, 0.5, 3)) < 0.01 && sim.world.los(cx, 0.4, cz, x, 1, z))) {
+        spot = [cx, cz];
+        break;
+      }
+    }
+    if (!spot) sbad("no open ground found for the blast test");
+    else {
+      const [cx, cz] = spot;
+      sim.player.x = cx + 60;
+      sim.player.z = cz + 60;
+      const zs = ring.map(([dx, dz]) => {
+        const i = c.spawnZombieAt(cx + dx, 0, cz + dz);
+        c.x[i] = cx + dx;
+        c.z[i] = cz + dz;
+        c.y[i] = 0;
+        return i;
+      });
+      const ze = c.spawnZombieAt(cx + edge[0], 0, cz + edge[1]);
+      c.x[ze] = cx + edge[0];
+      c.z[ze] = cz;
+      c.y[ze] = 0;
+      for (const i of [...zs, ze]) c.hp[i] = 100;
+      const farHp = sim.player.hp;
+      sim.blast(cx, 0.4, cz);
+      const dead = zs.filter((i) => c.kind[i] !== KIND_ZOMBIE || c.hp[i] <= 0).length;
+      if (dead !== 6) sbad(`only ${dead}/6 zombies within 5 m died`);
+      if (!(c.kind[ze] === KIND_ZOMBIE && c.hp[ze] > 0 && c.hp[ze] < 100)) sbad(`zombie at 7 m should survive hurt (kind ${c.kind[ze]}, hp ${c.hp[ze]})`);
+      // Damage at 7 m = 100 - 50 * (2/3) = 66.7, so 33.3 HP left.
+      else if (Math.abs(c.hp[ze] - (100 - (100 - (50 * (7 - 5)) / 3))) > 0.5) sbad(`zombie at 7 m hp ${c.hp[ze]}, expected about 33.3`);
+      const edgeHp = c.hp[ze];
+      if (sim.player.hp !== farHp) sbad("player 60+ m away was hurt");
+      // Player just beyond 8 m is never hurt; inside the radius is.
+      sim.player.x = cx + 8.5;
+      sim.player.z = cz;
+      sim.player.y = 0;
+      const hp0 = sim.player.hp;
+      sim.blast(cx, 0.4, cz);
+      if (sim.player.hp !== hp0) sbad("player at 8.5 m was hurt");
+      console.log(`grenade blast rules: 6/6 zombies <5 m died, zombie at 7 m left with ${edgeHp.toFixed(1)} HP, player at 8.5 m unhurt`);
+    }
+  } finally {
+    await t.server.close();
+  }
+}
 
 const server = await createServer({ logLevel: "error", server: { port: 4178, host: "127.0.0.1", strictPort: false, hmr: false } });
 await server.listen();

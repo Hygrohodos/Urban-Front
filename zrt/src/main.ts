@@ -8,7 +8,7 @@ import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
 import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
 import { KIND_ZOMBIE } from "./sim/crowd";
-import { currentWeapon } from "./sim/gear";
+import { currentWeapon, NADE_BLAST } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
 import { WEAPONS } from "../../src/data";
 import { PRIMARIES, buyWeapon, equipWeapon, loadArmory, loadoutWeapons, saveArmory, statBars } from "./armory";
@@ -156,7 +156,7 @@ interface BlastFx {
 const blastFx: BlastFx[] = [];
 let shake = 0;
 let throwKick = 0;
-const NADE_FX_RADIUS = 4.6;
+const NADE_FX_RADIUS = NADE_BLAST;
 function spawnBlast(x: number, y: number, z: number, px: number, py: number, pz: number): void {
   const r = NADE_FX_RADIUS;
   const gy = Math.max(0, sim ? sim.world.groundY(x, z, y, 3) : 0);

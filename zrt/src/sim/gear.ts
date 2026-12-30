@@ -14,7 +14,12 @@ export const NADE_LIFT = 5.4;
 export const NADE_PITCH_LIFT = 8;
 export const NADE_FUSE_MIN = 1.8;
 export const NADE_FUSE_SPAN = 0.4;
-export const NADE_BLAST = 4.6;
+/** ZRT-only buff (Urban Front's is 4.6 m): zombies within NADE_KILL_RADIUS die outright. */
+export const NADE_BLAST = 8;
+export const NADE_KILL_RADIUS = 5;
+/** Zombie damage falls from NADE_CENTER_DAMAGE at the kill radius to NADE_EDGE_DAMAGE at the blast edge. */
+export const NADE_CENTER_DAMAGE = 100;
+export const NADE_EDGE_DAMAGE = 50;
 export const NADE_DAMAGE = 74;
 export const NADE_CAP = 3;
 export const NADE_START = 3;
