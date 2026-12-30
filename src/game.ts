@@ -6,6 +6,7 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { GameAudio } from "./audio";
 import { boxTopAt, collidersAlong, collidersNear, indexColliders, resolveCircle, rayAabb, segmentBlocked, sightBlocked, supportHeightAt, sweepSphere } from "./collision";
 import { capturePhase, stepCapture } from "./capture";
+import { applyReload, canReload, hasUnlimitedReserve, reserveText } from "./ammo";
 import { DIFFICULTY, DIFFICULTY_BASE, PICKUP_LABEL, WEAPONS, clampSens, loadSensitivity } from "./data";
 import { resetDoors, segmentHitsShell, setDoorOpen, updateDoors, type DoorDef } from "./buildings";
 import { ONE_STORY_HEIGHT, type CityMap, type MapId, type ZipStation } from "./map";
@@ -1085,6 +1086,7 @@ export class Game {
       weapons: this.weapons.map((w) => ({ id: w.id, mag: w.mag, reserve: w.reserve })),
       coins: this.save.coins,
       weapon: this.weapons[this.slot]?.id,
+      slot: this.slot,
       ended: this.ended,
       stats: this.stats,
       aiDuel: this.aiDuel,
@@ -2116,6 +2118,7 @@ export class Game {
       });
     };
     tap("btn-reload", () => this.reload());
+    tap("btn-swap", () => this.swapWeapon());
     // View toggle sits in the HUD tools row, clear of the joystick zones. Touch and pointer both bind, de-duplicated.
     let lastViewTap = 0;
     const viewTap = (e: Event) => {
@@ -2282,6 +2285,7 @@ export class Game {
   drainSupplies(): void {
     this.grenadeCount = 0;
     for (const weapon of this.weapons) {
+      if (hasUnlimitedReserve(weapon.id)) continue;
       weapon.mag = Math.min(weapon.mag, 1);
       weapon.reserve = 4;
     }
@@ -7158,6 +7162,7 @@ export class Game {
     for (const weapon of this.weapons) {
       const def = WEAPONS[weapon.id];
       if (weapon.id === "minigun") continue; // one belt only, no resupply
+      if (hasUnlimitedReserve(weapon.id)) continue; // pistol: unlimited reserve, resupply skips it
       weapon.reserve = def.maxReserve;
       weapon.mag = def.mag;
     }
@@ -7363,21 +7368,26 @@ export class Game {
     this.replayShots.push({ t: this.time, ax: a.x, ay: a.y, az: a.z, bx: b.x, by: b.y, bz: b.z, color });
   }
 
+  /** Touch SWAP: cycle to the next weapon slot (primary, pistol, third slot, back to primary). Locked while the Minigun is held. */
+  swapWeapon(): void {
+    if (this.hasMinigun() || this.weapons.length < 2) return;
+    if (!this.player?.alive || this.spectator() || this.mannedTurret || this.mannedMortar) return;
+    this.slot = (this.slot + 1) % this.weapons.length;
+    this.player.reload = 0;
+  }
+
   private reload(): void {
     const weapon = this.currentWeapon();
     const def = WEAPONS[weapon.id];
     if (weapon.id === "minigun") return;
-    if (this.player.reload > 0 || weapon.mag >= def.mag || weapon.reserve <= 0) return;
+    if (this.player.reload > 0 || !canReload(weapon, def.mag)) return;
     this.player.reload = def.reload;
   }
 
   private finishReload(): void {
     const weapon = this.currentWeapon();
     const def = WEAPONS[weapon.id];
-    const need = def.mag - weapon.mag;
-    const take = Math.min(need, weapon.reserve);
-    weapon.mag += take;
-    weapon.reserve -= take;
+    applyReload(weapon, def.mag);
   }
 
   private living(): Actor[] {
@@ -8202,7 +8212,7 @@ export class Game {
         ? "RELOADING"
         : weapon.id === "minigun"
           ? `${weapon.mag} · G ${this.grenadeCount}`
-          : `${weapon.mag} / ${weapon.reserve} · G ${this.grenadeCount}`;
+          : `${weapon.mag} / ${reserveText(weapon)} · G ${this.grenadeCount}`;
     const gunLive = this.player.alive && !this.spectator() && !this.mannedTurret && !this.mannedMortar && !this.killCam;
     const reloading = gunLive && this.player.reload > 0;
     const empty = gunLive && !reloading && weapon.mag <= 0;
@@ -8211,12 +8221,16 @@ export class Game {
     ammoEl.classList.toggle("low", gunLive && !empty && weapon.mag / def.mag < 0.25);
     const warn = $("ammo-warn");
     warn.classList.toggle("hidden", !empty);
-    if (empty) warn.textContent = weapon.reserve > 0 ? "RELOAD" : "EMPTY";
+    if (empty) warn.textContent = weapon.reserve > 0 || hasUnlimitedReserve(weapon.id) ? "RELOAD" : "EMPTY";
     $("reload-ring").classList.toggle("hidden", !reloading);
     if (reloading) {
       const frac = Math.max(0, Math.min(1, 1 - this.player.reload / Math.max(0.2, def.reload)));
       ($("reload-arc") as unknown as SVGElement).style.strokeDashoffset = String(175.93 * (1 - frac));
     }
+    const swapBtn = $("btn-swap");
+    const nextWeapon = this.weapons.length > 1 ? this.weapons[(this.slot + 1) % this.weapons.length] : undefined;
+    swapBtn.textContent = nextWeapon ? WEAPONS[nextWeapon.id].name.toUpperCase().slice(0, 7) : "SWAP";
+    swapBtn.classList.toggle("disabled", this.hasMinigun() || !nextWeapon);
     const nadeBtn = $("btn-grenade");
     nadeBtn.textContent = `NADE ${this.grenadeCount}`;
     $("match-clock").textContent = this.clockText();

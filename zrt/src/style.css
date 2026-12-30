@@ -238,3 +238,6 @@ html:not(.touch-device) #stick-base, html:not(.touch-device) #aim-base { display
   .armory-card .btn { min-height: 34px; }
 }
 @media (max-width: 560px) { #weapon-list { grid-template-columns: 1fr; } }
+
+/* Link-styled menu button (back to Urban Front). */
+a.btn { display: flex; align-items: center; justify-content: center; text-align: center; text-decoration: none; color: inherit; box-sizing: border-box; }

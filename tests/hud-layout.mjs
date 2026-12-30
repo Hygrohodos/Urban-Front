@@ -16,7 +16,7 @@ for (const [name, width, height] of [["landscape", 844, 390], ["portrait", 390, 
     for (const el of document.querySelectorAll("section")) if (el.id !== "hud") el.classList.add("hidden");
   });
   const res = await page.evaluate(() => {
-    const sel = ["#btn-fire", "#btn-fire-left", "#btn-ads", "#btn-jump", "#btn-crouch", "#btn-reload", "#btn-grenade", "#stick-base", "#aim-base", ".vitals"];
+    const sel = ["#btn-fire", "#btn-fire-left", "#btn-ads", "#btn-jump", "#btn-crouch", "#btn-reload", "#btn-grenade", "#btn-swap", "#stick-base", "#aim-base", ".vitals"];
     const rects = sel.map((s) => {
       const el = document.querySelector(s);
       const r = el.getBoundingClientRect();
