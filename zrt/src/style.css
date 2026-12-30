@@ -205,3 +205,6 @@ html:not(.touch-device) #stick-base, html:not(.touch-device) #aim-base { display
 #rotate-hint { display: none; position: absolute; inset: 0; z-index: 50; place-items: center; background: rgba(5, 9, 7, 0.96); font-size: 1.3em; text-align: center; padding: 20px; }
 @media (orientation: portrait) { html.touch-device #rotate-hint { display: grid; } }
 @media (max-width: 560px) and (orientation: landscape) { .menu-card { gap: 2vw; } }
+
+/* Link-styled menu button (back to Urban Front). */
+a.btn { display: flex; align-items: center; justify-content: center; text-align: center; text-decoration: none; color: inherit; box-sizing: border-box; }
