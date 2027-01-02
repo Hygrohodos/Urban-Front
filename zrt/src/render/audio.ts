@@ -146,6 +146,26 @@ export class ZrtAudio {
     src.onended = () => pan.disconnect();
   }
 
+  /** A building's power going out: a heavy clunk, then a falling electrical whine (positional). */
+  private powerDown(x: number, y: number, z: number, vol: number): void {
+    const c = this.ctx;
+    if (!c || this.muted) return;
+    this.burst(x, y, z, 160, 0.3, 0.8 * vol, 0.7);
+    const now = c.currentTime;
+    const pan = this.panner(x, y, z);
+    const o = c.createOscillator();
+    o.type = "square";
+    o.frequency.setValueAtTime(420, now);
+    o.frequency.exponentialRampToValueAtTime(40, now + 0.9);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.16 * vol, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.95);
+    o.connect(g).connect(pan);
+    o.start(now);
+    o.stop(now + 1);
+    o.onended = () => pan.disconnect();
+  }
+
   private growl(x: number, y: number, z: number): void {
     const c = this.ctx;
     if (!c || this.muted) return;
@@ -177,6 +197,9 @@ export class ZrtAudio {
           break;
         case "minigun-drop":
           this.burst(e.x, e.y + 1, e.z, 700, 0.5, 0.5, 0.8);
+          break;
+        case "powercut":
+          if (d < 140) this.powerDown(e.x, e.y + 3, e.z, Math.max(0.3, 1 - d / 140));
           break;
         case "minigun-pickup":
           this.burst(px, py + 1.5, pz, 340, 0.3, 0.5, 0.8);

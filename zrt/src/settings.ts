@@ -10,6 +10,8 @@ export interface Settings {
   quality: Quality;
   sensitivity: number;
   stress: boolean;
+  /** Night mission (Downtown): dark streets, lit buildings, torch, most civilians asleep indoors. */
+  night: boolean;
   /** Auto-fire: null = default (on for touch devices only), like Urban Front. */
   autoFire: boolean | null;
   population: number;
@@ -33,6 +35,7 @@ export function loadSettings(): Settings {
     quality: autoQuality(),
     sensitivity: 0.9,
     stress: false,
+    night: false,
     autoFire: null,
     population: DEFAULT_POPULATION,
     coins: 0,
@@ -45,6 +48,7 @@ export function loadSettings(): Settings {
     if (typeof raw.sensitivity === "number") s.sensitivity = Math.max(0.3, Math.min(2, raw.sensitivity));
     if (typeof raw.autoFire === "boolean") s.autoFire = raw.autoFire;
     if (typeof raw.stress === "boolean") s.stress = raw.stress;
+    if (typeof raw.night === "boolean") s.night = raw.night;
     if (typeof raw.population === "number") s.population = Math.max(STRESS_MIN, Math.min(STRESS_MAX, raw.population));
     if (typeof raw.coins === "number") s.coins = Math.max(0, raw.coins);
     if (raw.bestStars) for (const d of ["easy", "medium", "hard"] as Difficulty[]) s.bestStars[d] = Number(raw.bestStars[d]) || 0;

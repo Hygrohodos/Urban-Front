@@ -1,7 +1,7 @@
 // Runs every ZRT test in sequence. Usage: npm run test:zrt
 import { spawnSync } from "node:child_process";
 
-const tests = ["rules", "infection", "gear", "stairwell", "barricade", "squad", "squad-model", "crowd-sim", "crowd","balance", "smoke", "touch", "hud-layout", "fire", "indicators", "headshot", "armory", "minigun", "cars-ammo", "pistol", "grenade", "doors", "zombie-ai", "night"];
+const tests = ["rules", "infection", "gear", "stairwell", "barricade", "squad", "squad-model", "crowd-sim", "crowd","balance", "smoke", "touch", "hud-layout", "fire", "indicators", "headshot", "armory", "minigun", "cars-ammo", "pistol", "grenade", "doors", "zombie-ai", "night", "night-render"];
 let failed = 0;
 for (const name of tests) {
   const r = spawnSync(process.execPath, [new URL(`./${name}.mjs`, import.meta.url).pathname], { stdio: "inherit" });
