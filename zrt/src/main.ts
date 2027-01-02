@@ -320,6 +320,8 @@ const input = {
 
 function show(id: string, on: boolean): void {
   $(id).classList.toggle("hidden", !on);
+  // The portrait "rotate" hint must never sit on top of the results buttons.
+  if (id === "results") document.documentElement.classList.toggle("results-open", on);
 }
 
 function startGame(): void {
@@ -1063,6 +1065,14 @@ function drawPings(s: Sim, t: number): void {
     pctx.restore();
   }
 }
+
+// Real visible height: 100dvh where supported, window.innerHeight otherwise (mobile toolbars).
+function syncAppHeight(): void {
+  const dvh = typeof CSS !== "undefined" && CSS.supports && CSS.supports("height", "100dvh");
+  document.documentElement.style.setProperty("--app-h", dvh ? "100dvh" : `${window.innerHeight}px`);
+}
+syncAppHeight();
+window.addEventListener("resize", syncAppHeight);
 
 function showResults(s: Sim): void {
   const r = s.result!;

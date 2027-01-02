@@ -27,7 +27,7 @@ button { font: inherit; color: inherit; }
 
 /* ---- screens: everything is sized from the viewport height so it fits a phone without scrolling ---- */
 .screen {
-  position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; overflow: hidden;
+  position: absolute; inset: 0 0 auto 0; height: 100vh; height: var(--app-h, 100dvh); z-index: 10; display: grid; place-items: center; overflow: hidden;
   padding: calc(8px + var(--safe-top)) calc(10px + var(--safe-right)) calc(8px + var(--safe-bottom)) calc(10px + var(--safe-left));
   background:
     radial-gradient(900px 500px at 15% 0%, rgba(93, 206, 160, 0.16), transparent 55%),
@@ -68,7 +68,19 @@ h2 { margin: 0 0 0.5em; font-size: 2em; }
 .setting-row input[type="range"] { flex: 1; min-width: 90px; }
 .pause-card { width: min(380px, 100%); text-align: center; }
 .pause-card .menu-actions { justify-content: center; }
-.results-card { width: min(640px, 100%); display: grid; gap: 1.2vh; text-align: center; }
+/* Results: title + stars fixed at top, stats scroll only as a last resort, buttons pinned at the bottom. */
+.results-card { width: min(640px, 100%); height: auto; max-height: 100%; display: flex; flex-direction: column; gap: 1vh; text-align: center; padding: 1.6vh 2.4vw; }
+.results-card h2 { font-size: clamp(16px, 4.6vh, 30px); margin: 0; flex: none; }
+.results-card .stars { flex: none; font-size: clamp(18px, 6vh, 40px); }
+.res-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+.results-card .menu-actions { flex: none; justify-content: center; flex-wrap: nowrap; }
+.results-card .menu-actions .btn { flex: 1 1 0; min-height: clamp(34px, 9vh, 48px); }
+@media (max-height: 460px), (max-width: 480px) {
+  .breakdown tbody { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.2em; }
+  .breakdown tr { display: flex; justify-content: space-between; gap: 0.5em; border-bottom: 1px solid var(--line); }
+  .breakdown td { border: none; padding: 0.15em 0.2em; font-size: 0.88em; }
+}
+@media (max-height: 380px) { .breakdown td { padding: 0.08em 0.2em; font-size: 0.8em; } }
 .stars { font-size: clamp(24px, 9vh, 52px); letter-spacing: 0.15em; color: var(--amber); line-height: 1; }
 .stars .off { color: rgba(255, 255, 255, 0.18); }
 .breakdown { width: 100%; border-collapse: collapse; font-size: 0.95em; }
@@ -247,7 +259,7 @@ html:not(.touch-device) #stick-base, html:not(.touch-device) #aim-base { display
 }
 
 #rotate-hint { display: none; position: absolute; inset: 0; z-index: 50; place-items: center; background: rgba(5, 9, 7, 0.96); font-size: 1.3em; text-align: center; padding: 20px; }
-@media (orientation: portrait) { html.touch-device #rotate-hint { display: grid; } }
+@media (orientation: portrait) { html.touch-device:not(.results-open) #rotate-hint { display: grid; } }
 @media (max-width: 560px) and (orientation: landscape) { .menu-card { gap: 2vw; } }
 
 /* Armory & Loadout (layout follows Urban Front's #armory: header with coin pill, weapon cards, Back / Deploy). */
