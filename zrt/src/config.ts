@@ -37,7 +37,9 @@ export const REINFORCE_STEP = 0.2;
 export const BARRICADE_HOLD_SECONDS = 2.2;
 /** Holding BAR at a barricaded door takes it down again in about a second. */
 export const UNBARRICADE_HOLD_SECONDS = 1;
-export const BARRICADE_HP = 14;
+export const BARRICADE_HP = 16; // 16 HP at ZOMBIE_BASH_DPS 2 = 8 s for one zombie; several zombies add up
+/** Zombies smell / hear people inside buildings this far away, through walls. */
+export const ZOMBIE_SMELL = 25;
 export const ZOMBIE_BASH_DPS = 2;
 export const SHUT_DOOR_HP = 3;
 

@@ -109,7 +109,7 @@ export class Nav {
   }
 
   /** A* from node `a` to node `b`. Civilians treat barricaded doors as walls; zombies path through them (and bash). */
-  findPath(a: number, b: number, zombie: boolean, calm = false): Int32Array | null {
+  findPath(a: number, b: number, zombie: boolean, calm = false, avoid = -1): Int32Array | null {
     if (a === b) return Int32Array.of(a);
     const nav = this.map.nav;
     const doors = this.map.doors;
@@ -150,6 +150,7 @@ export class Nav {
             if (!zombie) continue;
             cost += 10 + d.barricadeHp;
           } else if (d.shutHp > 0 && zombie) cost += 3;
+          if (di === avoid) cost += 80;
         }
         const ng = this.g[cur] + cost;
         if (this.stamp[to] !== run || ng < this.g[to]) {

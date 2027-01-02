@@ -20,6 +20,7 @@ import {
   ZOMBIE_SPACING,
   ZOMBIE_HP,
   ZOMBIE_REACH,
+  ZOMBIE_SMELL,
   ZOMBIE_SPEED,
   ZOMBIE_WANDER,
   type Difficulty,
@@ -111,6 +112,18 @@ export class Crowd {
   lastScream: Float32Array;
   biteCd: Float32Array;
   stuck: Float32Array;
+  /** Zombie progress watchdog: checkpoint position/time, escalation level, last bash time, cached LOS. */
+  progX: Float32Array;
+  progZ: Float32Array;
+  progT: Float32Array;
+  stuckLvl: Uint8Array;
+  bashT: Float32Array;
+  losT: Float32Array;
+  losOk: Uint8Array;
+  /** Next time this zombie may smell for people indoors. */
+  smellT: Float32Array;
+  /** Door a stuck zombie avoids when re-pathing (so it takes the next-nearest door), or -1. */
+  avoidDoor: Int16Array;
   target: Int32Array;
   lastSeenX: Float32Array;
   lastSeenZ: Float32Array;
@@ -148,6 +161,8 @@ export class Crowd {
   everInfected = 0;
   civKilled = 0;
   zombiesKilled = 0;
+  /** Watchdog escalations (diagnostics / tests). */
+  stuckEvents = 0;
 
   private px = 0;
   private py = 0;
@@ -176,6 +191,15 @@ export class Crowd {
     this.lastScream = new Float32Array(n).fill(-99);
     this.biteCd = new Float32Array(n);
     this.stuck = new Float32Array(n);
+    this.progX = new Float32Array(n);
+    this.progZ = new Float32Array(n);
+    this.progT = new Float32Array(n);
+    this.stuckLvl = new Uint8Array(n);
+    this.bashT = new Float32Array(n).fill(-99);
+    this.losT = new Float32Array(n);
+    this.losOk = new Uint8Array(n);
+    this.smellT = new Float32Array(n);
+    this.avoidDoor = new Int16Array(n).fill(-1);
     this.target = new Int32Array(n).fill(NO_TARGET);
     this.lastSeenX = new Float32Array(n);
     this.lastSeenZ = new Float32Array(n);
@@ -214,6 +238,14 @@ export class Crowd {
     this.edgeDoor[i] = -1;
     this.passedDoor[i] = -1;
     this.stuck[i] = 0;
+    this.progX[i] = this.x[i];
+    this.progZ[i] = this.z[i];
+    this.progT[i] = 0;
+    this.stuckLvl[i] = 0;
+    this.bashT[i] = -99;
+    this.losT[i] = 0;
+    this.losOk[i] = 0;
+    this.avoidDoor[i] = -1;
     this.target[i] = NO_TARGET;
     this.senseT[i] = this.rnd() * 0.4;
     this.lastT[i] = this.time;
@@ -485,7 +517,7 @@ export class Crowd {
         const w = this.nav.nearestWalkNode(this.x[i], this.z[i]);
         if (w >= 0) start = w;
       }
-      const p = start >= 0 ? this.nav.findPath(start, dest, zombie, calm) : null;
+      const p = start >= 0 ? this.nav.findPath(start, dest, zombie, calm, zombie ? this.avoidDoor[i] : -1) : null;
       if (p && p.length > 0) {
         this.path[i] = p;
         this.pathI[i] = p.length > 1 && !isNear ? 1 : 0;
@@ -678,9 +710,31 @@ export class Crowd {
     return "moving";
   }
 
+  /** Civilians sheltering inside a building scream while its barricaded door is being hit. */
+  private hidersScream(x: number, z: number, y: number): void {
+    const b = this.world.buildingAt(x, z) ?? this.world.buildingAt(x + 1.5, z) ?? this.world.buildingAt(x - 1.5, z) ?? this.world.buildingAt(x, z + 1.5) ?? this.world.buildingAt(x, z - 1.5);
+    if (!b) return;
+    const cx = Grid.cell(x);
+    const cz = Grid.cell(z);
+    for (let zz = Math.max(0, cz - 2); zz <= Math.min(GRID_W - 1, cz + 2); zz++) {
+      for (let xx = Math.max(0, cx - 2); xx <= Math.min(GRID_W - 1, cx + 2); xx++) {
+        for (let j = this.civGrid.head[zz * GRID_W + xx]; j !== -1; j = this.civGrid.next[j]) {
+          if (this.kind[j] !== KIND_CIV || Math.abs(this.y[j] - y) > 3) continue;
+          if (this.x[j] < b.x0 || this.x[j] > b.x1 || this.z[j] < b.z0 || this.z[j] > b.z1) continue;
+          if (this.time - this.lastScream[j] > 4) {
+            this.lastScream[j] = this.time;
+            this.emit("scream", j);
+            return; // one voice per hit is enough
+          }
+        }
+      }
+    }
+  }
+
   private bash(i: number, dt: number): void {
     const di = this.edgeDoor[i];
     if (di < 0) return;
+    this.bashT[i] = this.time;
     const door = this.nav.map.doors[di];
     if (door.barricadeHp > 0) {
       door.barricadeHp -= ZOMBIE_BASH_DPS * dt;
@@ -690,7 +744,10 @@ export class Crowd {
         door.openTarget = 1;
         door.lastUse = this.time;
         this.emit("smash", i);
-      } else if (this.rnd() < dt * 1.5) this.emit("bash", i);
+      } else if (this.rnd() < dt * 1.5) {
+        this.emit("bash", i);
+        this.hidersScream(door.x, door.z, door.y);
+      }
     } else if (door.shutHp > 0) {
       door.shutHp -= ZOMBIE_BASH_DPS * dt;
       if (door.shutHp <= 0) {
@@ -959,6 +1016,7 @@ export class Crowd {
       this.zombieSense(i, near, player, bots);
     }
     const st = this.state[i];
+    if (near) this.zombieWatchdog(i, dt);
     if (st === Z_CHASE) {
       this.zombieChase(i, dt, near, player, bots);
       return;
@@ -992,6 +1050,55 @@ export class Crowd {
         this.timer[i] = 1 + this.rnd() * 5;
       }
     }
+  }
+
+  /**
+   * Stuck detection: a zombie that means to move but makes < 0.5 m of progress in 1.5 s re-paths; if it is still stuck
+   * at the next checkpoint it avoids the door it was using (or the nearest one) and routes through the next-nearest door.
+   */
+  private zombieWatchdog(i: number, dt: number): void {
+    const moving = this.speed[i] > 0.1 && this.time - this.bashT[i] > 0.6;
+    if (!moving) {
+      this.progT[i] = 0;
+      this.progX[i] = this.x[i];
+      this.progZ[i] = this.z[i];
+      return;
+    }
+    this.progT[i] += dt;
+    if (this.progT[i] < 1.5) return;
+    const moved = Math.hypot(this.x[i] - this.progX[i], this.z[i] - this.progZ[i]);
+    this.progT[i] = 0;
+    this.progX[i] = this.x[i];
+    this.progZ[i] = this.z[i];
+    if (moved >= 0.5) {
+      this.stuckLvl[i] = 0;
+      return;
+    }
+    this.stuckLvl[i]++;
+    this.stuckEvents++;
+    if (this.stuckLvl[i] >= 2) {
+      let door = this.edgeDoor[i];
+      if (door < 0) {
+        let bd = 6;
+        for (const di of this.world.doorsNear(this.x[i], this.z[i])) {
+          const d = this.nav.map.doors[di];
+          const dd = Math.hypot(d.x - this.x[i], d.z - this.z[i]);
+          if (dd < bd) {
+            bd = dd;
+            door = di;
+          }
+        }
+      }
+      this.avoidDoor[i] = door;
+    }
+    const path = this.path[i];
+    let dest = path ? path[path.length - 1] : -1;
+    if (dest < 0) dest = this.nav.nearestNode(this.lastSeenX[i], this.y[i], this.lastSeenZ[i]);
+    this.path[i] = null;
+    this.losOk[i] = 0;
+    this.losT[i] = this.time + 1.2; // take the nav route for a moment instead of the straight line
+    if (this.state[i] === Z_CHASE) this.state[i] = Z_SEEK;
+    this.requestPath(i, dest);
   }
 
   /**
@@ -1141,6 +1248,54 @@ export class Crowd {
         return;
       }
     }
+    this.zombieSmell(i, player, bots);
+  }
+
+  /**
+   * Zombies smell and hear people inside buildings within ZOMBIE_SMELL metres, through walls. They route to the
+   * building via the nav graph (which picks the cheapest usable door; barricades cost extra, so an open door wins).
+   */
+  private zombieSmell(i: number, player: Human, bots: Human[]): void {
+    const st = this.state[i];
+    if (st === Z_CHASE || this.time < this.smellT[i]) return;
+    if (st === Z_SEEK && (this.path[i] || this.reqDest[i] >= 0)) return;
+    this.smellT[i] = this.time + 1.2 + this.rnd() * 0.8;
+    const ex = this.x[i];
+    const ez = this.z[i];
+    const r2 = ZOMBIE_SMELL * ZOMBIE_SMELL;
+    let best = NO_TARGET;
+    let bd = r2;
+    let bx = 0;
+    let by = 0;
+    let bz = 0;
+    const cr = Math.ceil(ZOMBIE_SMELL / CELL);
+    const cx = Grid.cell(ex);
+    const cz = Grid.cell(ez);
+    const consider = (id: number, x: number, y: number, z: number): void => {
+      const d = (x - ex) ** 2 + (z - ez) ** 2;
+      if (d >= bd || !this.world.buildingAt(x, z)) return;
+      bd = d;
+      best = id;
+      bx = x;
+      by = y;
+      bz = z;
+    };
+    for (let zz = Math.max(0, cz - cr); zz <= Math.min(GRID_W - 1, cz + cr); zz++) {
+      for (let xx = Math.max(0, cx - cr); xx <= Math.min(GRID_W - 1, cx + cr); xx++) {
+        for (let j = this.civGrid.head[zz * GRID_W + xx]; j !== -1; j = this.civGrid.next[j]) {
+          if (this.kind[j] === KIND_CIV) consider(j, this.x[j], this.y[j], this.z[j]);
+        }
+      }
+    }
+    if (player.alive) consider(TARGET_PLAYER, player.x, player.y, player.z);
+    for (let b = 0; b < bots.length; b++) if (bots[b].alive) consider(-2 - b, bots[b].x, bots[b].y, bots[b].z);
+    if (best === NO_TARGET) return;
+    const dest = best >= 0 && this.lastNode[best] >= 0 ? this.lastNode[best] : this.nav.nearestNode(bx, by, bz);
+    if (dest < 0) return;
+    this.lastSeenX[i] = bx;
+    this.lastSeenZ[i] = bz;
+    this.state[i] = Z_SEEK;
+    this.requestPath(i, dest);
   }
 
   private zombieChase(i: number, dt: number, near: boolean, player: Human, bots: Human[]): void {
@@ -1173,7 +1328,12 @@ export class Crowd {
     const dist = Math.hypot(tx - this.x[i], tz - this.z[i]);
     this.timer[i] += dt;
     const sameLevel = Math.abs(ty - this.y[i]) < 1.8;
-    if (near && sameLevel) {
+    // Never steer straight through a wall: the direct line needs a clear view of the target (cached a few times a second).
+    if (near && sameLevel && this.time >= this.losT[i]) {
+      this.losT[i] = this.time + 0.25;
+      this.losOk[i] = dist < 2.5 || this.world.los(this.x[i], this.y[i] + 1.2, this.z[i], tx, ty + 1.2, tz) ? 1 : 0;
+    }
+    if (near && sameLevel && this.losOk[i]) {
       if (dist < ZOMBIE_REACH && t < 0 && this.biteCd[i] <= 0) {
         this.biteCd[i] = ZOMBIE_BITE_COOLDOWN;
         this.emit("bite", i);
