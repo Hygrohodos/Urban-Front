@@ -15,8 +15,9 @@ import {
   NUKE_ARM_SECONDS,
   NUKE_COUNTDOWN,
   NUKE_DROP_PCT,
-  NUKE_MAX_DIST,
-  NUKE_MIN_DIST,
+  NUKE_DENSITY_RADIUS,
+  NUKE_TARGET_PCT,
+  NUKE_TOLERANCE_PCT,
   HEAD_HEIGHT,
   RULES,
   ZOMBIE_REACH,
@@ -795,23 +796,62 @@ export class Sim {
 
   // ------------------------------------------------------------ nuke finale
 
-  /** The tallest buildings 60-150 m from the player (falling back to any building in range, then the nearest). */
+  /**
+   * Rooftop for the device: about NUKE_TARGET_PCT of the map's largest dimension from the player (+-NUKE_TOLERANCE_PCT).
+   * Inside that window it prefers tall buildings, dense zombie areas and buildings ahead of the player rather than behind.
+   * If none fits, it falls back to the reachable building closest to the target distance.
+   * Every building has a roof-to-ground stairwell, so roofNode >= 0 marks a reachable roof.
+   */
   private pickNukeBuilding(): number {
     const p = this.player;
     const bs = this.map.buildings;
+    const big = this.map.size;
+    const target = big * NUKE_TARGET_PCT;
+    const tol = big * NUKE_TOLERANCE_PCT;
     const dist = (i: number): number => Math.hypot(bs[i].ropePoint.x - p.x, bs[i].ropePoint.z - p.z);
-    let pool: number[] = [];
-    for (let i = 0; i < bs.length; i++) if (dist(i) >= NUKE_MIN_DIST && dist(i) <= NUKE_MAX_DIST) pool.push(i);
+    const pool: number[] = [];
+    for (let i = 0; i < bs.length; i++) if (bs[i].roofNode >= 0 && Math.abs(dist(i) - target) <= tol) pool.push(i);
     if (pool.length === 0) {
-      // Nothing in range: take the building closest to the middle of the range.
-      const mid = (NUKE_MIN_DIST + NUKE_MAX_DIST) / 2;
       let best = 0;
-      for (let i = 1; i < bs.length; i++) if (Math.abs(dist(i) - mid) < Math.abs(dist(best) - mid)) best = i;
+      let bd = Infinity;
+      for (let i = 0; i < bs.length; i++) {
+        if (bs[i].roofNode < 0) continue;
+        const d = Math.abs(dist(i) - target);
+        if (d < bd) {
+          bd = d;
+          best = i;
+        }
+      }
       return best;
     }
-    const tallest = Math.max(...pool.map((i) => bs[i].floors));
-    pool = pool.filter((i) => bs[i].floors >= tallest - (tallest >= 4 ? 1 : 0));
-    return pool[Math.floor(this.dropRnd() * pool.length)];
+    // Zombie density around each candidate, O(zombies x candidates).
+    const c = this.crowd;
+    const near = new Array<number>(pool.length).fill(0);
+    for (let k = 0; k < c.count; k++) {
+      if (c.kind[k] !== KIND_ZOMBIE) continue;
+      for (let j = 0; j < pool.length; j++) {
+        const r = bs[pool[j]].ropePoint;
+        if (Math.hypot(c.x[k] - r.x, c.z[k] - r.z) <= NUKE_DENSITY_RADIUS) near[j]++;
+      }
+    }
+    // yaw 0 faces -z, forward = (-sin, -cos). +1 straight ahead, -1 directly behind.
+    const fx = -Math.sin(p.yaw);
+    const fz = -Math.cos(p.yaw);
+    let bestScore = -Infinity;
+    const best: number[] = [];
+    for (let j = 0; j < pool.length; j++) {
+      const i = pool[j];
+      const r = bs[i].ropePoint;
+      const d = Math.max(0.001, dist(i));
+      const ahead = ((r.x - p.x) * fx + (r.z - p.z) * fz) / d;
+      const score = bs[i].floors * 2 + Math.min(near[j], 20) * 0.5 + ahead * 2 - Math.abs(d - target) / tol;
+      if (score > bestScore + 1e-6) {
+        bestScore = score;
+        best.length = 0;
+        best.push(i);
+      } else if (Math.abs(score - bestScore) <= 1e-6) best.push(i);
+    }
+    return best[Math.floor(this.dropRnd() * best.length)];
   }
 
   /** First time infection reaches NUKE_DROP_PCT: a helicopter lowers the device onto a tall roof. */

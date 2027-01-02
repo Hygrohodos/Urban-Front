@@ -6,7 +6,7 @@ import { loadSim, makeChecker } from "./_load.mjs";
 const { check, finish } = makeChecker();
 const t = await loadSim();
 const { Sim } = await t.load("/zrt/src/sim/sim.ts");
-const { NUKE_DROP_PCT, NUKE_MIN_DIST, NUKE_MAX_DIST, NUKE_ARM_SECONDS, NUKE_COUNTDOWN } = t.config;
+const { NUKE_DROP_PCT, NUKE_ARM_SECONDS, NUKE_COUNTDOWN } = t.config;
 const map = t.gen.generateMap();
 const idle = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
 const DT = 1 / 30;
@@ -47,7 +47,7 @@ try {
     const n = sim.nuke;
     const b = map.buildings[n.building];
     const d = Math.hypot(n.x - sim.player.x, n.z - sim.player.z);
-    check(d >= NUKE_MIN_DIST - 1 && d <= NUKE_MAX_DIST + 1, `${diff}: device ${d.toFixed(0)} m from the player (60-150)`);
+    check(d >= map.size * 0.4 - 1 && d <= map.size * 0.6 + 1, `${diff}: device ${d.toFixed(0)} m from the player (40-60% of ${map.size} m map)`);
     check(b.floors >= 3, `${diff}: device on a tall building (${b.floors} floors)`);
     check(Math.abs(n.roofY - b.floors * b.levelHeight) < 1e-6, `${diff}: device sits at roof height`);
     check(b.stairNodes.length > 0 && b.roofNode >= 0, `${diff}: the roof has a stairwell down`);

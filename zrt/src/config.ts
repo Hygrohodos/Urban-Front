@@ -16,9 +16,11 @@ export const PLAYER_SPEED = 8.4;
 export const MINIGUN_DROP_PCT = 50;
 /** Nuke finale: the first time this % is infected a helicopter lowers a nuclear device onto a tall roof. */
 export const NUKE_DROP_PCT = 70;
-/** The device lands 60-150 m from the player. */
-export const NUKE_MIN_DIST = 60;
-export const NUKE_MAX_DIST = 150;
+/** The device roof is NUKE_TARGET_PCT of the map's largest dimension from the player, +-NUKE_TOLERANCE_PCT. */
+export const NUKE_TARGET_PCT = 0.5;
+export const NUKE_TOLERANCE_PCT = 0.1;
+/** Zombies within this radius of a candidate roof count towards its dense-zombie-area score. */
+export const NUKE_DENSITY_RADIUS = 40;
 /** Hold ARM within NUKE_ARM_RANGE of the device for NUKE_ARM_SECONDS; the countdown then runs NUKE_COUNTDOWN seconds. */
 export const NUKE_ARM_SECONDS = 5;
 export const NUKE_ARM_RANGE = 2;
