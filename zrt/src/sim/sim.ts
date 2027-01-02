@@ -20,6 +20,7 @@ import {
   reinforcementsFor,
   type Difficulty,
   type MissionResult,
+  POWER_CUT_ZOMBIES,
 } from "../config";
 import { generateMap } from "../map/gen";
 import type { MapData } from "../map/types";
@@ -161,6 +162,8 @@ export interface SimOptions {
   ghostPlayer?: boolean;
   /** Weapons the player spawns with (Armory loadout). Defaults to rifle, shotgun, sidearm. */
   loadout?: WeaponId[];
+  /** Night mission (Downtown): most civilians start indoors, zombies search buildings, power can be cut. */
+  night?: boolean;
 }
 
 /** Stand-in for the player when `ghostPlayer` is set: never a valid target. */
@@ -183,6 +186,11 @@ export class Sim {
   readonly difficulty: Difficulty;
   readonly population: number;
   readonly ghostPlayer: boolean;
+  readonly night: boolean;
+  /** Per building id: true once 10+ zombies were inside it at once (its lights stay off for the mission). */
+  powerOut: boolean[] = [];
+  private powerT = 0;
+  private perBuilding: number[] = [];
   player: PlayerState;
   gear: Gear = makeGear();
   grenades: LiveGrenade[] = [];
@@ -215,6 +223,7 @@ export class Sim {
   constructor(opts: SimOptions) {
     this.difficulty = opts.difficulty;
     this.ghostPlayer = !!opts.ghostPlayer;
+    this.night = !!opts.night;
     if (opts.loadout?.length) this.gear = makeGear(opts.loadout);
     this.population = Math.max(0, Math.min(MAX_ACTORS - 8, opts.population ?? DEFAULT_POPULATION));
     const seed = opts.seed ?? 1;
@@ -232,6 +241,9 @@ export class Sim {
     this.world = new World(this.map);
     this.nav = new Nav(this.world);
     this.crowd = new Crowd(this.world, this.nav, this.difficulty, MAX_ACTORS, seed);
+    this.crowd.night = this.night;
+    this.powerOut = this.map.buildings.map(() => false);
+    this.perBuilding = this.map.buildings.map(() => 0);
     this.crowd.hooks.bite = (target, zombie) => this.onBite(target, zombie);
     const sp = this.map.playerSpawn;
     this.player = {
@@ -306,8 +318,33 @@ export class Sim {
     this.updateReinforcements();
     this.updateMinigunDrop(dt);
     this.updateHelis(dt);
+    this.updatePower(dt);
     if (this.player.hp <= 0 || !this.player.alive) this.finish(false);
     else if (this.patientZeroSpawned && this.crowd.zombies === 0) this.finish(true);
+  }
+
+  /**
+   * Power cuts: a building with POWER_CUT_ZOMBIES or more zombies inside at once loses power for the rest of the
+   * mission. Civilians inside scream and flee or hide. Checked twice a second, O(zombies).
+   */
+  private updatePower(dt: number): void {
+    this.powerT -= dt;
+    if (this.powerT > 0 || this.crowd.zombies < POWER_CUT_ZOMBIES) return;
+    this.powerT = 0.5;
+    const counts = this.crowd.zombiesPerBuilding(this.perBuilding);
+    for (let id = 0; id < counts.length; id++) {
+      if (this.powerOut[id] || counts[id] < POWER_CUT_ZOMBIES) continue;
+      this.powerOut[id] = true;
+      this.cutPower(id);
+    }
+  }
+
+  /** Cut a building's power now (also the test hook). */
+  cutPower(id: number): void {
+    this.powerOut[id] = true;
+    const b = this.map.buildings[id];
+    this.events.push({ type: "powercut", x: (b.x0 + b.x1) / 2, y: 0, z: (b.z0 + b.z1) / 2 });
+    this.crowd.panicBuilding(id);
   }
 
   private finish(survived: boolean): void {

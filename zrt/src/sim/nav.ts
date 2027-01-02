@@ -25,6 +25,9 @@ export class Nav {
   /** Outdoor nodes calm civilians may walk to (everything but the road centre-line lattice). */
   readonly walkOutdoor: Int32Array;
   readonly indoor: Int32Array;
+  /** Indoor nodes split by level, for the indoor spawn spread. */
+  indoorGround: Int32Array;
+  indoorUpper: Int32Array;
   /** Expansions spent so far (for the stress overlay). */
   expansions = 0;
 
@@ -63,6 +66,10 @@ export class Nav {
     this.outdoor = Int32Array.from(out);
     this.walkOutdoor = Int32Array.from(out.filter((n) => nav.lane[n] !== 1));
     this.indoor = Int32Array.from(ind);
+    this.indoorGround = Int32Array.from(ind.filter((n) => Math.abs(nav.y[n]) < 1));
+    this.indoorUpper = Int32Array.from(ind.filter((n) => Math.abs(nav.y[n]) >= 1));
+    if (this.indoorGround.length === 0) this.indoorGround = this.indoor;
+    if (this.indoorUpper.length === 0) this.indoorUpper = this.indoor;
   }
 
   private ci(v: number): number {
@@ -109,7 +116,7 @@ export class Nav {
   }
 
   /** A* from node `a` to node `b`. Civilians treat barricaded doors as walls; zombies path through them (and bash). */
-  findPath(a: number, b: number, zombie: boolean, calm = false): Int32Array | null {
+  findPath(a: number, b: number, zombie: boolean, calm = false, avoid = -1): Int32Array | null {
     if (a === b) return Int32Array.of(a);
     const nav = this.map.nav;
     const doors = this.map.doors;
@@ -150,6 +157,7 @@ export class Nav {
             if (!zombie) continue;
             cost += 10 + d.barricadeHp;
           } else if (d.shutHp > 0 && zombie) cost += 3;
+          if (di === avoid) cost += 80;
         }
         const ng = this.g[cur] + cost;
         if (this.stamp[to] !== run || ng < this.g[to]) {

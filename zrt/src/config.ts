@@ -37,7 +37,25 @@ export const REINFORCE_STEP = 0.2;
 export const BARRICADE_HOLD_SECONDS = 2.2;
 /** Holding BAR at a barricaded door takes it down again in about a second. */
 export const UNBARRICADE_HOLD_SECONDS = 1;
-export const BARRICADE_HP = 14;
+export const BARRICADE_HP = 16; // 16 HP at ZOMBIE_BASH_DPS 2 = 8 s for one zombie; several zombies add up
+/** Chance a zombie follows a whiff of someone indoors (each check, ~every 1.5 s). Tuned with the balance sim. */
+export const SMELL_CHANCE: Record<Difficulty, number> = { easy: 0.3, medium: 0.15, hard: 1 };
+/** Share of civilians that start the mission inside buildings on day maps (35-40%). */
+export const INDOOR_START = 0.37;
+/** Night missions: this share of civilians start inside, each in their own room with the door closed. */
+export const NIGHT_INDOOR_START = 0.88;
+/** Night zombies follow whiffs and noises more readily and search buildings floor by floor. */
+export const NIGHT_SMELL_BOOST: Record<Difficulty, number> = { easy: 3.3, medium: 1.6, hard: 1 };
+export const NIGHT_NOISE_BOOST = 1.5;
+/** Night zombies lurk for a fraction of the day time (they keep searching room to room). */
+export const NIGHT_LURK: Record<Difficulty, number> = { easy: 0.15, medium: 0.8, hard: 1 };
+/** A building loses power for the rest of the mission when this many zombies are inside it at once. */
+export const POWER_CUT_ZOMBIES = 10;
+/** Weapon torch reach (m) and cone half-angle (rad). */
+export const TORCH_RANGE = 25;
+export const TORCH_ANGLE = 0.34;
+/** Zombies smell / hear people inside buildings this far away, through walls. */
+export const ZOMBIE_SMELL = 25;
 export const ZOMBIE_BASH_DPS = 2;
 export const SHUT_DOOR_HP = 3;
 
@@ -90,7 +108,7 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     hideIndoors: false,
     civNotice: [18, 9],
     zombieSight: [13, 8],
-    zombieChaseLose: 26,
+    zombieChaseLose: 32,
     zombieLurk: { chance: 0.75, min: 40, max: 120 },
     hideTime: [25, 50],
     shutDoorHp: SHUT_DOOR_HP,
@@ -104,7 +122,7 @@ export const RULES: Record<Difficulty, DifficultyRules> = {
     reaction: "attack",
     hideIndoors: false,
     civNotice: [2.4, 1.5],
-    zombieSight: [32, 18],
+    zombieSight: [32, 26],
     zombieChaseLose: 90,
     zombieLurk: { chance: 0.15, min: 10, max: 40 },
     hideTime: [25, 50],

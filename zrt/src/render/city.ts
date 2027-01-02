@@ -1,5 +1,6 @@
 /** Builds the Downtown scene: merged low-poly buildings, streets, props and instanced doors. */
 import * as THREE from "three";
+import { BARRICADE_HP } from "../config";
 import type { Building, MapData, RenderBox } from "../map/types";
 import { makeStreetCar } from "../../../src/models";
 
@@ -20,6 +21,24 @@ function windowTexture(): THREE.CanvasTexture {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 2;
+  return t;
+}
+
+/** Night emissive map for the same 4 m x 3.2 m tiling: warm lit window panes on black. */
+function windowGlowTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#000000";
+  g.fillRect(0, 0, 64, 64);
+  g.fillStyle = "#ffd98a";
+  g.fillRect(12, 16, 40, 28);
+  g.fillStyle = "#e9b25c";
+  g.fillRect(30, 16, 4, 28);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
@@ -99,10 +118,18 @@ export function boxesGeometry(boxes: RenderBox[], uv: boolean): THREE.BufferGeom
 
 interface BuildingView {
   b: Building;
+  ext: THREE.Mesh | null;
   inner: THREE.Mesh | null;
   cx: number;
   cz: number;
+  /** Seconds of power flicker left (0 = steady). */
+  flicker: number;
+  /** Whether the lit materials are currently applied. */
+  lit: boolean;
 }
+
+/** How long a building flickers before it stays dark. */
+export const FLICKER_S = 0.9;
 
 export class CityView {
   readonly group = new THREE.Group();
@@ -115,6 +142,58 @@ export class CityView {
   private leaf = new THREE.Matrix4();
   private rot = new THREE.Matrix4();
   private zero = new THREE.Matrix4().makeScale(0, 0, 0);
+  private extLit!: THREE.MeshLambertMaterial;
+  private extDark!: THREE.MeshLambertMaterial;
+  private innerLit!: THREE.MeshLambertMaterial;
+  private innerDark!: THREE.MeshLambertMaterial;
+  private night = false;
+  private flickerClock = 0;
+
+  /** Night: every building's windows and interior are lit. Day: all plain. */
+  setNight(night: boolean): void {
+    this.night = night;
+    for (const v of this.views) {
+      v.flicker = 0;
+      this.applyLit(v, night);
+    }
+  }
+
+  private applyLit(v: BuildingView, lit: boolean): void {
+    v.lit = lit;
+    if (v.ext) v.ext.material = lit ? this.extLit : this.extDark;
+    if (v.inner) v.inner.material = lit ? this.innerLit : this.innerDark;
+  }
+
+  /** Whether building `id` currently shows lit windows/interior (false while dark or in a flicker's off beat). */
+  isLit(id: number): boolean {
+    return this.views[id]?.lit ?? false;
+  }
+
+  /** The building loses power: a short flicker, then dark for the rest of the mission. */
+  powerOut(id: number): void {
+    const v = this.views[id];
+    if (!v) return;
+    if (!this.night) {
+      this.applyLit(v, false);
+      return;
+    }
+    v.flicker = FLICKER_S;
+  }
+
+  /** Advance power flicker animations. `out[id]` = the sim's powerOut flags. */
+  updateLights(dt: number, out: boolean[]): void {
+    this.flickerClock += dt;
+    for (const v of this.views) {
+      if (!this.night) continue;
+      if (v.flicker > 0) {
+        v.flicker = Math.max(0, v.flicker - dt);
+        // Irregular on/off beats, then off for good.
+        const on = v.flicker > 0 && Math.sin(this.flickerClock * 47 + v.b.id) + Math.sin(this.flickerClock * 19) > -0.2;
+        if (on !== v.lit) this.applyLit(v, on);
+      } else if (out[v.b.id] && v.lit) this.applyLit(v, false);
+      else if (!out[v.b.id] && !v.lit) this.applyLit(v, true);
+    }
+  }
 
   constructor(private readonly map: MapData) {
     const g = this.group;
@@ -156,9 +235,18 @@ export class CityView {
     const winTex = windowTexture();
     const extMat = new THREE.MeshLambertMaterial({ vertexColors: true, map: winTex });
     const plainMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.extDark = extMat;
+    this.innerDark = plainMat;
+    // Night "lit" variants: lit windows via an emissive map, and a baked warm glow on the interior (no real lights per room).
+    this.extLit = new THREE.MeshLambertMaterial({ vertexColors: true, map: winTex, emissive: 0xffffff, emissiveMap: windowGlowTexture(), emissiveIntensity: 0.95 });
+    this.innerLit = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x6a5836, emissiveIntensity: 1 });
     for (const b of map.buildings) {
       const bg = new THREE.Group();
-      if (b.render.ext.length) bg.add(new THREE.Mesh(boxesGeometry(b.render.ext, true), extMat));
+      let ext: THREE.Mesh | null = null;
+      if (b.render.ext.length) {
+        ext = new THREE.Mesh(boxesGeometry(b.render.ext, true), extMat);
+        bg.add(ext);
+      }
       if (b.render.plain.length) bg.add(new THREE.Mesh(boxesGeometry(b.render.plain, false), plainMat));
       let inner: THREE.Mesh | null = null;
       if (b.render.inner.length) {
@@ -166,7 +254,7 @@ export class CityView {
         bg.add(inner);
       }
       g.add(bg);
-      this.views.push({ b, inner, cx: (b.x0 + b.x1) / 2, cz: (b.z0 + b.z1) / 2 });
+      this.views.push({ b, ext, inner, cx: (b.x0 + b.x1) / 2, cz: (b.z0 + b.z1) / 2, flicker: 0, lit: false });
     }
 
     // Doors (instanced) and barricade planks.
@@ -222,14 +310,20 @@ export class CityView {
         doorDirty = true;
       }
       const bar = d.barricadeHp > 0 ? 1 : d.barricadeProgress;
-      if (force || bar !== this.lastBar[i]) {
-        this.lastBar[i] = bar;
+      // Damage stage 0-3 (cracked planks): a barricade under attack snaps and sags as its HP drops.
+      const dmg = d.barricadeHp > 0 ? Math.min(3, Math.floor((1 - d.barricadeHp / BARRICADE_HP) * 4)) : 0;
+      const key = bar + dmg * 10;
+      if (force || key !== this.lastBar[i]) {
+        this.lastBar[i] = key;
         const planks = bar >= 1 ? 3 : Math.ceil(bar * 3 - 1e-6);
         for (let k = 0; k < 3; k++) {
           if (k < planks) {
-            const w = d.w + 0.5;
+            const broken = dmg > k; // planks snap from the top down
+            const w = (d.w + 0.5) * (broken ? 0.55 : 1);
+            const sag = broken ? -0.12 * dmg : 0;
+            const off = broken ? (k % 2 ? 0.35 : -0.35) : 0;
             this.leaf.makeScale(d.axis === 0 ? w : 0.14, 0.22, d.axis === 0 ? 0.14 : w);
-            this.leaf.setPosition(d.x, d.y + 0.55 + k * 0.6, d.z + (d.axis === 0 ? 0.12 : 0));
+            this.leaf.setPosition(d.x + (d.axis === 0 ? off : 0), d.y + 0.55 + k * 0.6 + sag, d.z + (d.axis === 0 ? 0.12 : off));
             this.plankMesh.setMatrixAt(i * 3 + k, this.leaf);
           } else this.plankMesh.setMatrixAt(i * 3 + k, this.zero);
         }

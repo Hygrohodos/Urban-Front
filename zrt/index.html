@@ -47,6 +47,13 @@
                 <button type="button" class="seg-btn" data-difficulty="hard">Hard</button>
               </div>
             </div>
+            <div class="setup-row" role="radiogroup" aria-label="Time of day">
+              <span class="setup-label">Time</span>
+              <div class="seg" id="tod-select">
+                <button type="button" class="seg-btn on" data-tod="day">Day</button>
+                <button type="button" class="seg-btn" data-tod="night">Night</button>
+              </div>
+            </div>
             <p class="fine" id="difficulty-blurb"></p>
             <div class="menu-actions">
               <button id="btn-armory" class="btn" type="button">Armory</button>
@@ -181,6 +188,7 @@
           <!-- ZRT extras: row above the left FIRE button, same size as jump/crouch/ads. -->
           <button id="btn-swap" class="touch-btn extra extra-1" type="button">GUN</button>
           <button id="btn-barricade" class="touch-btn extra extra-2 hidden" type="button">BAR</button>
+          <button id="btn-torch" class="touch-btn extra extra-3 hidden" type="button">TORCH</button>
         </div>
       </div>
 

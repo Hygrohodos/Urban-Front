@@ -12,7 +12,9 @@ export const BANDS = {
 const SECONDS = 300;
 const POP = 400;
 const DEFAULT_SEEDS = [11, 12, 13, 14, 15, 16];
-const seedArgs = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+/** `--night` runs the night mission (the bands are informational there: night is asserted against day in night-balance.mjs). */
+const NIGHT = process.argv.includes("--night");
+const seedArgs =process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const seeds = seedArgs.length ? seedArgs.map(Number) : DEFAULT_SEEDS;
 
 const { check, finish } = makeChecker();
@@ -30,7 +32,7 @@ const ctl = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
 function run(difficulty, seed) {
   // Ghost player: zombies ignore them, so we measure the outbreak itself (a literally standing-still player is a
   // fixed decoy on Easy/Medium and an instant mission loss on Hard).
-  const sim = new Sim({ difficulty, population: POP, map, seed, ghostPlayer: true });
+  const sim = new Sim({ difficulty, population: POP, map, seed, ghostPlayer: true, night: NIGHT });
   const dt = 1 / 30;
   for (let s = 0; s < SECONDS; s += dt) {
     sim.update(dt, ctl);

@@ -16,6 +16,7 @@ import { gunSpec } from "../../src/guns";
 import type { WeaponId } from "../../src/types";
 import { makeGrenadeMesh, makeResupplyStation } from "../../src/models";
 import { Fx } from "../../src/fx";
+import { NightRig, timeOfDay } from "./render/night";
 
 declare global {
   interface Window {
@@ -39,7 +40,8 @@ scene.background = new THREE.Color(SKY);
 scene.fog = new THREE.Fog(SKY, 50, 250);
 const camera = new THREE.PerspectiveCamera(72, 1, 0.1, 420);
 camera.rotation.order = "YXZ";
-scene.add(new THREE.HemisphereLight(0xe4efff, 0x59564e, 1.35));
+const hemi = new THREE.HemisphereLight(0xe4efff, 0x59564e, 1.35);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xfff0d8, 1.6);
 sun.position.set(90, 160, 50);
 scene.add(sun);
@@ -47,6 +49,34 @@ scene.add(sun);
 const map = generateMap();
 const city = new CityView(map);
 scene.add(city.group);
+scene.add(camera);
+const nightRig = new NightRig(scene, camera, map);
+
+/** Day or night lighting for the next mission (and the menu backdrop): Urban Front's night palette, sky and ambient light. */
+function applyTimeOfDay(night: boolean): void {
+  if (night) {
+    const tod = timeOfDay(true);
+    scene.background = new THREE.Color(tod.background);
+    scene.fog = new THREE.Fog(tod.fog, tod.fogNear, tod.fogFar);
+    hemi.color.setHex(tod.hemiSky);
+    hemi.groundColor.setHex(tod.hemiGround);
+    hemi.intensity = tod.hemiIntensity;
+    sun.color.setHex(tod.sun);
+    sun.intensity = tod.sunIntensity;
+  } else {
+    scene.background = new THREE.Color(SKY);
+    scene.fog = new THREE.Fog(SKY, 50, qualityParams(settings.quality).fogFar);
+    hemi.color.setHex(0xe4efff);
+    hemi.groundColor.setHex(0x59564e);
+    hemi.intensity = 1.35;
+    sun.color.setHex(0xfff0d8);
+    sun.intensity = 1.6;
+  }
+  city.setNight(night);
+  nightRig.enable(night, settings.quality);
+  $("btn-torch").classList.toggle("hidden", !night);
+  $("btn-torch").classList.toggle("on", night);
+}
 const people = new PeopleView(MAX_ACTORS);
 scene.add(people.group);
 const squad = new SquadView();
@@ -147,6 +177,8 @@ dropGroup.visible = false;
 const nadeMeshes: THREE.Group[] = [];
 const fx = new Fx(settings.quality === "high" ? 1 : settings.quality === "medium" ? 0.7 : 0.35);
 scene.add(fx.group);
+const splinterDir = new THREE.Vector3();
+const splinterAt = new THREE.Vector3();
 interface BlastFx {
   fire: THREE.Mesh;
   core: THREE.Mesh;
@@ -213,7 +245,7 @@ function updateBlastFx(dt: number): void {
 function applyQuality(): void {
   const qp = qualityParams(settings.quality);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qp.pixelRatio));
-  (scene.fog as THREE.Fog).far = qp.fogFar;
+  if (!settings.night) (scene.fog as THREE.Fog).far = qp.fogFar; // night keeps Urban Front's dense short fog
   camera.far = qp.fogFar + 60;
   camera.updateProjectionMatrix();
   resize();
@@ -262,7 +294,8 @@ function show(id: string, on: boolean): void {
 
 function startGame(): void {
   const pop = settings.stress ? settings.population : 300 + Math.floor(Math.random() * 201);
-  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map, loadout: loadoutWeapons(armory) });
+  sim = new Sim({ difficulty: settings.difficulty, population: Math.min(pop, MAX_ACTORS - 8), seed: (Math.random() * 1e9) | 0, map, loadout: loadoutWeapons(armory), night: settings.night });
+  applyTimeOfDay(settings.night);
   sim.player.yaw = Math.random() * Math.PI * 2;
   city.updateDoors(true);
   running = true;
@@ -279,7 +312,7 @@ function startGame(): void {
   show("stress", settings.stress);
   $("btn-barricade").classList.add("hidden");
   audio.resume(qualityParams(settings.quality).hrtf);
-  toast(`${RULES[settings.difficulty].label}: find and eliminate every zombie`);
+  toast(`${settings.night ? "Night, " : ""}${RULES[settings.difficulty].label}: find and eliminate every zombie`);
   const lock = !touch;
   if (lock) canvas.requestPointerLock?.();
 }
@@ -312,6 +345,7 @@ function refreshMenu(): void {
   const best = settings.bestStars[settings.difficulty];
   $("menu-stars").textContent = best ? "★".repeat(best) : "-";
   document.querySelectorAll<HTMLElement>("[data-difficulty]").forEach((b) => b.classList.toggle("on", b.dataset.difficulty === settings.difficulty));
+  document.querySelectorAll<HTMLElement>("[data-tod]").forEach((b) => b.classList.toggle("on", (b.dataset.tod === "night") === settings.night));
   $("difficulty-blurb").textContent = RULES[settings.difficulty].blurb;
 }
 function refreshSettings(): void {
@@ -396,6 +430,14 @@ document.querySelectorAll<HTMLElement>("[data-difficulty]").forEach((b) =>
     settings.difficulty = d;
     saveSettings(settings);
     refreshMenu();
+  }),
+);
+document.querySelectorAll<HTMLElement>("[data-tod]").forEach((b) =>
+  b.addEventListener("click", () => {
+    settings.night = b.dataset.tod === "night";
+    saveSettings(settings);
+    refreshMenu();
+    if (!sim) applyTimeOfDay(settings.night); // the menu backdrop previews the choice
   }),
 );
 document.querySelectorAll<HTMLElement>("[data-quality]").forEach((b) =>
@@ -634,6 +676,12 @@ const setFire = (on: boolean): void => {
 holdButton("btn-fire", setFire, true);
 holdButton("btn-fire-left", setFire, true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
+const toggleTorch = (): void => {
+  if (!nightRig.on) return;
+  nightRig.setTorch(!nightRig.torchOn);
+  $("btn-torch").classList.toggle("on", nightRig.torchOn);
+};
+tapButton("btn-torch", toggleTorch);
 tapButton("btn-reload", () => (input.reloadQueued = true));
 tapButton("btn-swap", () => (input.swapQueued = true));
 tapButton("btn-nade", () => (input.nadeQueued = true));
@@ -652,6 +700,7 @@ window.addEventListener("keydown", (e) => {
   input.keys.add(e.code);
   if (e.code === "Space") input.jumpQueued = true;
   if (e.code === "KeyV") thirdPerson = !thirdPerson;
+  if (e.code === "KeyT") toggleTorch();
   if (e.code === "KeyR") input.reloadQueued = true;
   if (e.code === "KeyQ" || e.code === "Digit1" || e.code === "Digit2" || e.code === "Digit3") input.swapQueued = true;
   if (e.code === "KeyG") input.nadeQueued = true;
@@ -1016,6 +1065,7 @@ function frame(now: number): void {
     camera.position.set(Math.cos(a) * 150, 70, Math.sin(a) * 150);
     camera.rotation.set(-0.35, -a - Math.PI / 2, 0);
     viewmodel.visible = false;
+    if (nightRig.on) nightRig.sky.position.copy(camera.position);
     city.updateDetail(0, 0, 0);
     people.update({ crowd: { count: 0 }, player: { alive: false }, bots: [], helis: [] } as unknown as Sim, 0, 0, 0, true, dt);
     renderer.render(scene, camera);
@@ -1073,6 +1123,15 @@ function frame(now: number): void {
   });
   for (const e of events) {
     if (e.type === "throw") throwKick = 1;
+    if (e.type === "bash" || e.type === "smash") {
+      // Splinters flying off the barricade (a bigger burst when it gives way).
+      const n = e.type === "smash" ? 3 : 1;
+      for (let k = 0; k < n; k++) {
+        splinterDir.set(Math.random() - 0.5, 0.3 + Math.random() * 0.4, Math.random() - 0.5).normalize();
+        splinterAt.set(e.x, e.y + 0.6 + Math.random() * 0.8, e.z);
+        fx.impact(splinterAt, splinterDir, "wall");
+      }
+    }
     if (e.type === "blast") spawnBlast(e.x, e.y + 0.4, e.z, p.x, p.y, p.z);
   }
   updateBlastFx(dt);
@@ -1091,6 +1150,10 @@ function frame(now: number): void {
   }
   audio.setListener(p.x, p.y + (p.crouch ? EYE_CROUCH : EYE), p.z, p.yaw);
   for (const e of events) {
+    if (e.type === "powercut") {
+      city.powerOut(sim.map.buildings.findIndex((b) => e.x >= b.x0 && e.x <= b.x1 && e.z >= b.z0 && e.z <= b.z1));
+      if (Math.hypot(e.x - p.x, e.z - p.z) < 60) toast("POWER CUT");
+    }
     if (e.type === "minigun-drop") toast("MINIGUN DROPPED");
     if (e.type === "minigun-pickup") toast("MINIGUN: 300 rounds, no reload");
     if (e.type === "minigun-empty") toast("Minigun empty: loadout restored");
@@ -1107,6 +1170,8 @@ function frame(now: number): void {
   people.update(sim, camera.position.x, camera.position.z, qp.peopleRadius, !thirdPerson, dt);
   for (const e of events) if (e.type === "shot" && e.slot !== undefined) squad.fired(e.slot);
   squad.update(sim, dt);
+  city.updateLights(dt, sim.powerOut);
+  nightRig.update(dt, sim, sim.powerOut);
   renderer.render(scene, camera);
   hudT += dt;
   if (hudT > 0.1) {
@@ -1128,6 +1193,7 @@ function frame(now: number): void {
 stressPop.value = String(settings.population);
 $("stress-pop-val").textContent = String(settings.population);
 applyQuality();
+applyTimeOfDay(settings.night);
 refreshMenu();
 refreshSettings();
 show("hud", false);
@@ -1149,7 +1215,11 @@ window.__ZRT__ = {
   },
   /** Test hooks: live grenade meshes, blast effects, camera shake. */
   fxState: () => ({ nadeMeshes: nadeMeshes.filter((m) => m.visible).length, blasts: blastFx.length, shake, nadeInScene: nadeMeshes.every((m) => m.parent === scene) }),
-  start: (difficulty?: Difficulty, population?: number, stress?: boolean) => {
+  /** Test hooks: night rig state. */
+  nightState: () => ({ on: nightRig.on, torchOn: nightRig.torchOn, torchIntensity: nightRig.torch.intensity, lamps: nightRig.street.sites.length, squadBeams: nightRig.squadBeams, skyVisible: nightRig.sky.visible }),
+  litBuildings: (id: number) => city.isLit(id),
+  start: (difficulty?: Difficulty, population?: number, stress?: boolean, night?: boolean) => {
+    if (night !== undefined) settings.night = night;
     if (difficulty) settings.difficulty = difficulty;
     if (population) settings.population = population;
     if (stress !== undefined) settings.stress = stress;

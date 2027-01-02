@@ -20,6 +20,13 @@ import {
   ZOMBIE_SPACING,
   ZOMBIE_HP,
   ZOMBIE_REACH,
+  ZOMBIE_SMELL,
+  INDOOR_START,
+  NIGHT_INDOOR_START,
+  NIGHT_SMELL_BOOST,
+  NIGHT_NOISE_BOOST,
+  NIGHT_LURK,
+  SMELL_CHANCE,
   ZOMBIE_SPEED,
   ZOMBIE_WANDER,
   type Difficulty,
@@ -57,7 +64,7 @@ export interface Human {
 }
 
 export interface SimEvent {
-  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty";
+  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty" | "powercut";
   x: number;
   y: number;
   z: number;
@@ -111,6 +118,18 @@ export class Crowd {
   lastScream: Float32Array;
   biteCd: Float32Array;
   stuck: Float32Array;
+  /** Zombie progress watchdog: checkpoint position/time, escalation level, last bash time, cached LOS. */
+  progX: Float32Array;
+  progZ: Float32Array;
+  progT: Float32Array;
+  stuckLvl: Uint8Array;
+  bashT: Float32Array;
+  losT: Float32Array;
+  losOk: Uint8Array;
+  /** Next time this zombie may smell for people indoors. */
+  smellT: Float32Array;
+  /** Door a stuck zombie avoids when re-pathing (so it takes the next-nearest door), or -1. */
+  avoidDoor: Int16Array;
   target: Int32Array;
   lastSeenX: Float32Array;
   lastSeenZ: Float32Array;
@@ -138,6 +157,8 @@ export class Crowd {
   readonly world: World;
   readonly nav: Nav;
   difficulty: Difficulty;
+  /** Night mission: most civilians start indoors, zombies search buildings floor by floor. */
+  night = false;
   hooks: CrowdHooks = { bite: () => {} };
   events: SimEvent[] = [];
   nearRadius = 55;
@@ -148,6 +169,8 @@ export class Crowd {
   everInfected = 0;
   civKilled = 0;
   zombiesKilled = 0;
+  /** Watchdog escalations (diagnostics / tests). */
+  stuckEvents = 0;
 
   private px = 0;
   private py = 0;
@@ -176,6 +199,15 @@ export class Crowd {
     this.lastScream = new Float32Array(n).fill(-99);
     this.biteCd = new Float32Array(n);
     this.stuck = new Float32Array(n);
+    this.progX = new Float32Array(n);
+    this.progZ = new Float32Array(n);
+    this.progT = new Float32Array(n);
+    this.stuckLvl = new Uint8Array(n);
+    this.bashT = new Float32Array(n).fill(-99);
+    this.losT = new Float32Array(n);
+    this.losOk = new Uint8Array(n);
+    this.smellT = new Float32Array(n);
+    this.avoidDoor = new Int16Array(n).fill(-1);
     this.target = new Int32Array(n).fill(NO_TARGET);
     this.lastSeenX = new Float32Array(n);
     this.lastSeenZ = new Float32Array(n);
@@ -214,6 +246,14 @@ export class Crowd {
     this.edgeDoor[i] = -1;
     this.passedDoor[i] = -1;
     this.stuck[i] = 0;
+    this.progX[i] = this.x[i];
+    this.progZ[i] = this.z[i];
+    this.progT[i] = 0;
+    this.stuckLvl[i] = 0;
+    this.bashT[i] = -99;
+    this.losT[i] = 0;
+    this.losOk[i] = 0;
+    this.avoidDoor[i] = -1;
     this.target[i] = NO_TARGET;
     this.senseT[i] = this.rnd() * 0.4;
     this.lastT[i] = this.time;
@@ -297,8 +337,9 @@ export class Crowd {
     for (let k = 0; k < n; k++) {
       const i = this.alloc();
       if (i < 0) return;
-      const outdoor = this.rnd() < 0.6;
-      const arr = outdoor ? nav.walkOutdoor : nav.indoor;
+      const outdoor = this.rnd() >= (this.night ? NIGHT_INDOOR_START : INDOOR_START);
+      // Indoor starters are spread over the ground floor and the upper floors / basements (at night every floor has sleepers).
+      const arr = outdoor ? nav.walkOutdoor : this.rnd() < (this.night ? 0.3 : 0.4) ? nav.indoorGround : nav.indoorUpper;
       const node = arr[Math.floor(this.rnd() * arr.length)];
       this.kind[i] = KIND_CIV;
       this.state[i] = C_WAIT;
@@ -311,14 +352,52 @@ export class Crowd {
 
   /** Turn a random civilian far from the player into patient zero. Returns the actor or -1. */
   spawnPatientZero(px: number, pz: number, minDist = 70): number {
-    for (let tries = 0; tries < 400; tries++) {
+    for (let tries = 0; tries < 1200; tries++) {
       const i = Math.floor(this.rnd() * this.count);
       if (this.kind[i] !== KIND_CIV) continue;
       if (Math.hypot(this.x[i] - px, this.z[i] - pz) < minDist) continue;
+      // At night patient zero starts outdoors (or in a stairwell) so the outbreak can spread.
+      if (this.night && tries < 1000 && !this.outdoorOrStairwell(i)) continue;
       this.infect(i, true);
       return i;
     }
     return -1;
+  }
+
+  /** True if actor i is outside, or standing in a stairwell shaft. */
+  private outdoorOrStairwell(i: number): boolean {
+    const b = this.world.buildingAt(this.x[i], this.z[i]);
+    if (!b) return true;
+    const s = b.shaft;
+    return this.x[i] >= s.x0 && this.x[i] <= s.x1 && this.z[i] >= s.z0 && this.z[i] <= s.z1;
+  }
+
+  /** Civilians inside building `id` panic (scream, flee or hide): used when its power is cut. */
+  panicBuilding(id: number): number {
+    let n = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (this.kind[i] !== KIND_CIV || this.state[i] === C_FLEE) continue;
+      const b = this.world.buildingAt(this.x[i], this.z[i]);
+      if (!b || b.id !== id) continue;
+      this.state[i] = C_FLEE;
+      this.lastScream[i] = this.time;
+      this.emit("scream", i);
+      const arr = RULES[this.difficulty].hideIndoors ? this.nav.indoor : this.rnd() < 0.5 ? this.nav.outdoor : this.nav.indoor;
+      this.requestPath(i, arr[Math.floor(this.rnd() * arr.length)]);
+      n++;
+    }
+    return n;
+  }
+
+  /** Zombie counts per building id (for power cuts). O(zombies). */
+  zombiesPerBuilding(out: number[]): number[] {
+    out.fill(0);
+    for (let i = 0; i < this.count; i++) {
+      if (this.kind[i] !== KIND_ZOMBIE) continue;
+      const b = this.world.buildingAt(this.x[i], this.z[i]);
+      if (b) out[b.id] = (out[b.id] ?? 0) + 1;
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- infection / damage
@@ -433,9 +512,10 @@ export class Crowd {
 
   /** Alert zombies (and curious ones) to a noise. */
   hearNoise(x: number, y: number, z: number, radius: number): void {
+    if (this.night) radius *= NIGHT_NOISE_BOOST;
     const r2 = radius * radius;
     let sent = 0;
-    for (let i = 0; i < this.count && sent < 6; i++) {
+    for (let i = 0; i < this.count && sent < (this.night ? 10 : 6); i++) {
       if (this.kind[i] !== KIND_ZOMBIE || this.state[i] === Z_CHASE) continue;
       const dx = this.x[i] - x;
       const dz = this.z[i] - z;
@@ -485,7 +565,7 @@ export class Crowd {
         const w = this.nav.nearestWalkNode(this.x[i], this.z[i]);
         if (w >= 0) start = w;
       }
-      const p = start >= 0 ? this.nav.findPath(start, dest, zombie, calm) : null;
+      const p = start >= 0 ? this.nav.findPath(start, dest, zombie, calm, zombie ? this.avoidDoor[i] : -1) : null;
       if (p && p.length > 0) {
         this.path[i] = p;
         this.pathI[i] = p.length > 1 && !isNear ? 1 : 0;
@@ -534,7 +614,9 @@ export class Crowd {
       if (k === KIND_CIV) this.stepCivilian(i, step, near);
       else if (k === KIND_ZOMBIE) {
         this.stepZombie(i, step, near, player, bots);
-        this.separateZombie(i, player, bots);
+        // Far zombies are unseen and walk the graph without collision: separating them just makes head-on pairs
+        // cancel each other's steps forever. Spacing applies once they are near.
+        if (near) this.separateZombie(i, player, bots);
       }
     }
     this.processQueue(true);
@@ -678,9 +760,31 @@ export class Crowd {
     return "moving";
   }
 
+  /** Civilians sheltering inside a building scream while its barricaded door is being hit. */
+  private hidersScream(x: number, z: number, y: number): void {
+    const b = this.world.buildingAt(x, z) ?? this.world.buildingAt(x + 1.5, z) ?? this.world.buildingAt(x - 1.5, z) ?? this.world.buildingAt(x, z + 1.5) ?? this.world.buildingAt(x, z - 1.5);
+    if (!b) return;
+    const cx = Grid.cell(x);
+    const cz = Grid.cell(z);
+    for (let zz = Math.max(0, cz - 2); zz <= Math.min(GRID_W - 1, cz + 2); zz++) {
+      for (let xx = Math.max(0, cx - 2); xx <= Math.min(GRID_W - 1, cx + 2); xx++) {
+        for (let j = this.civGrid.head[zz * GRID_W + xx]; j !== -1; j = this.civGrid.next[j]) {
+          if (this.kind[j] !== KIND_CIV || Math.abs(this.y[j] - y) > 3) continue;
+          if (this.x[j] < b.x0 || this.x[j] > b.x1 || this.z[j] < b.z0 || this.z[j] > b.z1) continue;
+          if (this.time - this.lastScream[j] > 4) {
+            this.lastScream[j] = this.time;
+            this.emit("scream", j);
+            return; // one voice per hit is enough
+          }
+        }
+      }
+    }
+  }
+
   private bash(i: number, dt: number): void {
     const di = this.edgeDoor[i];
     if (di < 0) return;
+    this.bashT[i] = this.time;
     const door = this.nav.map.doors[di];
     if (door.barricadeHp > 0) {
       door.barricadeHp -= ZOMBIE_BASH_DPS * dt;
@@ -690,7 +794,10 @@ export class Crowd {
         door.openTarget = 1;
         door.lastUse = this.time;
         this.emit("smash", i);
-      } else if (this.rnd() < dt * 1.5) this.emit("bash", i);
+      } else if (this.rnd() < dt * 1.5) {
+        this.emit("bash", i);
+        this.hidersScream(door.x, door.z, door.y);
+      }
     } else if (door.shutHp > 0) {
       door.shutHp -= ZOMBIE_BASH_DPS * dt;
       if (door.shutHp <= 0) {
@@ -959,6 +1066,7 @@ export class Crowd {
       this.zombieSense(i, near, player, bots);
     }
     const st = this.state[i];
+    if (near) this.zombieWatchdog(i, dt);
     if (st === Z_CHASE) {
       this.zombieChase(i, dt, near, player, bots);
       return;
@@ -986,12 +1094,61 @@ export class Crowd {
       const lurk = RULES[this.difficulty].zombieLurk;
       if ((flag === 1 || flag === 3) && this.rnd() < lurk.chance) {
         this.state[i] = Z_LURK;
-        this.timer[i] = lurk.min + this.rnd() * (lurk.max - lurk.min);
+        this.timer[i] = (lurk.min + this.rnd() * (lurk.max - lurk.min)) * (this.night ? NIGHT_LURK[this.difficulty] : 1);
       } else {
         this.state[i] = Z_WANDER;
         this.timer[i] = 1 + this.rnd() * 5;
       }
     }
+  }
+
+  /**
+   * Stuck detection: a zombie that means to move but makes < 0.5 m of progress in 1.5 s re-paths; if it is still stuck
+   * at the next checkpoint it avoids the door it was using (or the nearest one) and routes through the next-nearest door.
+   */
+  private zombieWatchdog(i: number, dt: number): void {
+    const moving = this.speed[i] > 0.1 && this.time - this.bashT[i] > 0.6;
+    if (!moving) {
+      this.progT[i] = 0;
+      this.progX[i] = this.x[i];
+      this.progZ[i] = this.z[i];
+      return;
+    }
+    this.progT[i] += dt;
+    if (this.progT[i] < 1.5) return;
+    const moved = Math.hypot(this.x[i] - this.progX[i], this.z[i] - this.progZ[i]);
+    this.progT[i] = 0;
+    this.progX[i] = this.x[i];
+    this.progZ[i] = this.z[i];
+    if (moved >= 0.5) {
+      this.stuckLvl[i] = 0;
+      return;
+    }
+    this.stuckLvl[i]++;
+    this.stuckEvents++;
+    if (this.stuckLvl[i] >= 2) {
+      let door = this.edgeDoor[i];
+      if (door < 0) {
+        let bd = 6;
+        for (const di of this.world.doorsNear(this.x[i], this.z[i])) {
+          const d = this.nav.map.doors[di];
+          const dd = Math.hypot(d.x - this.x[i], d.z - this.z[i]);
+          if (dd < bd) {
+            bd = dd;
+            door = di;
+          }
+        }
+      }
+      this.avoidDoor[i] = door;
+    }
+    const path = this.path[i];
+    let dest = path ? path[path.length - 1] : -1;
+    if (dest < 0) dest = this.nav.nearestNode(this.lastSeenX[i], this.y[i], this.lastSeenZ[i]);
+    this.path[i] = null;
+    this.losOk[i] = 0;
+    this.losT[i] = this.time + 1.2; // take the nav route for a moment instead of the straight line
+    if (this.state[i] === Z_CHASE) this.state[i] = Z_SEEK;
+    this.requestPath(i, dest);
   }
 
   /**
@@ -1061,9 +1218,43 @@ export class Crowd {
     this.y[i] = this.world.groundY(this.x[i], this.z[i], yi, 0.7);
   }
 
+  /**
+   * Night search: pick an indoor node (same building first) on another floor, preferring the floor directly above,
+   * so zombies sweep buildings floor by floor.
+   */
+  private nightSearchDest(i: number): number {
+    const nav = this.nav.map.nav;
+    const here = this.lastNode[i] >= 0 ? this.lastNode[i] : this.nav.nearestNode(this.x[i], this.y[i], this.z[i]);
+    const arr = this.nav.indoor;
+    let best = -1;
+    let bestScore = Infinity;
+    for (let k = 0; k < 14; k++) {
+      const n = arr[Math.floor(this.rnd() * arr.length)];
+      const d = Math.hypot(nav.x[n] - this.x[i], nav.z[n] - this.z[i]);
+      if (d > 45) continue;
+      const dy = nav.y[n] - this.y[i];
+      const sameB = nav.building[n] === nav.building[here] ? 0 : 30;
+      const floorPen = Math.abs(dy) < 1 ? 12 : dy > 0 ? Math.abs(dy) * 1.5 : Math.abs(dy) * 3;
+      const score = sameB + floorPen + d * 0.3 + this.rnd() * 4;
+      if (score < bestScore) {
+        bestScore = score;
+        best = n;
+      }
+    }
+    return best;
+  }
+
   private zombieNextWander(i: number): void {
     this.state[i] = Z_WANDER;
     const r = this.rnd();
+    if (this.night && r < 0.8) {
+      const n = this.nightSearchDest(i);
+      if (n >= 0) {
+        this.requestPath(i, n);
+        this.timer[i] = 2;
+        return;
+      }
+    }
     const arr = r < 0.6 ? this.nav.indoor : r < 0.9 ? this.nav.outdoor : this.nav.zombieDest;
     this.requestPath(i, arr[Math.floor(this.rnd() * arr.length)]);
     this.timer[i] = 2;
@@ -1141,6 +1332,56 @@ export class Crowd {
         return;
       }
     }
+    this.zombieSmell(i, player, bots);
+  }
+
+  /**
+   * Zombies smell and hear people inside buildings within ZOMBIE_SMELL metres, through walls. They route to the
+   * building via the nav graph (which picks the cheapest usable door; barricades cost extra, so an open door wins).
+   */
+  private zombieSmell(i: number, player: Human, bots: Human[]): void {
+    const st = this.state[i];
+    if (st === Z_CHASE || this.time < this.smellT[i]) return;
+    if (st === Z_SEEK && (this.path[i] || this.reqDest[i] >= 0)) return;
+    this.smellT[i] = this.time + 1.2 + this.rnd() * 0.8;
+    // Each whiff is only followed sometimes, so zombies are not all pulled off the streets into buildings.
+    if (this.rnd() > Math.min(1, SMELL_CHANCE[this.difficulty] * (this.night ? NIGHT_SMELL_BOOST[this.difficulty] : 1))) return;
+    const ex = this.x[i];
+    const ez = this.z[i];
+    const r2 = ZOMBIE_SMELL * ZOMBIE_SMELL;
+    let best = NO_TARGET;
+    let bd = r2;
+    let bx = 0;
+    let by = 0;
+    let bz = 0;
+    const cr = Math.ceil(ZOMBIE_SMELL / CELL);
+    const cx = Grid.cell(ex);
+    const cz = Grid.cell(ez);
+    const consider = (id: number, x: number, y: number, z: number): void => {
+      const d = (x - ex) ** 2 + (z - ez) ** 2;
+      if (d >= bd || !this.world.buildingAt(x, z)) return;
+      bd = d;
+      best = id;
+      bx = x;
+      by = y;
+      bz = z;
+    };
+    for (let zz = Math.max(0, cz - cr); zz <= Math.min(GRID_W - 1, cz + cr); zz++) {
+      for (let xx = Math.max(0, cx - cr); xx <= Math.min(GRID_W - 1, cx + cr); xx++) {
+        for (let j = this.civGrid.head[zz * GRID_W + xx]; j !== -1; j = this.civGrid.next[j]) {
+          if (this.kind[j] === KIND_CIV) consider(j, this.x[j], this.y[j], this.z[j]);
+        }
+      }
+    }
+    if (player.alive) consider(TARGET_PLAYER, player.x, player.y, player.z);
+    for (let b = 0; b < bots.length; b++) if (bots[b].alive) consider(-2 - b, bots[b].x, bots[b].y, bots[b].z);
+    if (best === NO_TARGET) return;
+    const dest = best >= 0 && this.lastNode[best] >= 0 ? this.lastNode[best] : this.nav.nearestNode(bx, by, bz);
+    if (dest < 0) return;
+    this.lastSeenX[i] = bx;
+    this.lastSeenZ[i] = bz;
+    this.state[i] = Z_SEEK;
+    this.requestPath(i, dest);
   }
 
   private zombieChase(i: number, dt: number, near: boolean, player: Human, bots: Human[]): void {
@@ -1173,7 +1414,12 @@ export class Crowd {
     const dist = Math.hypot(tx - this.x[i], tz - this.z[i]);
     this.timer[i] += dt;
     const sameLevel = Math.abs(ty - this.y[i]) < 1.8;
-    if (near && sameLevel) {
+    // Never steer straight through a wall: the direct line needs a clear view of the target (cached a few times a second).
+    if (near && sameLevel && this.time >= this.losT[i]) {
+      this.losT[i] = this.time + 0.25;
+      this.losOk[i] = dist < 2.5 || this.world.los(this.x[i], this.y[i] + 1.2, this.z[i], tx, ty + 1.2, tz) ? 1 : 0;
+    }
+    if (near && sameLevel && this.losOk[i]) {
       if (dist < ZOMBIE_REACH && t < 0 && this.biteCd[i] <= 0) {
         this.biteCd[i] = ZOMBIE_BITE_COOLDOWN;
         this.emit("bite", i);
