@@ -42,6 +42,16 @@ export const BARRICADE_HP = 16; // 16 HP at ZOMBIE_BASH_DPS 2 = 8 s for one zomb
 export const SMELL_CHANCE: Record<Difficulty, number> = { easy: 0.3, medium: 0.15, hard: 1 };
 /** Share of civilians that start the mission inside buildings on day maps (35-40%). */
 export const INDOOR_START = 0.37;
+/** Night missions: this share of civilians start inside, each in their own room with the door closed. */
+export const NIGHT_INDOOR_START = 0.88;
+/** Night zombies follow whiffs and noises more readily and search buildings floor by floor. */
+export const NIGHT_SMELL_BOOST = 1.6;
+export const NIGHT_NOISE_BOOST = 1.5;
+/** A building loses power for the rest of the mission when this many zombies are inside it at once. */
+export const POWER_CUT_ZOMBIES = 10;
+/** Weapon torch reach (m) and cone half-angle (rad). */
+export const TORCH_RANGE = 25;
+export const TORCH_ANGLE = 0.34;
 /** Zombies smell / hear people inside buildings this far away, through walls. */
 export const ZOMBIE_SMELL = 25;
 export const ZOMBIE_BASH_DPS = 2;
