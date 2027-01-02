@@ -25,6 +25,7 @@ import {
   NIGHT_INDOOR_START,
   NIGHT_SMELL_BOOST,
   NIGHT_NOISE_BOOST,
+  NIGHT_LURK,
   SMELL_CHANCE,
   ZOMBIE_SPEED,
   ZOMBIE_WANDER,
@@ -1093,7 +1094,7 @@ export class Crowd {
       const lurk = RULES[this.difficulty].zombieLurk;
       if ((flag === 1 || flag === 3) && this.rnd() < lurk.chance) {
         this.state[i] = Z_LURK;
-        this.timer[i] = lurk.min + this.rnd() * (lurk.max - lurk.min);
+        this.timer[i] = (lurk.min + this.rnd() * (lurk.max - lurk.min)) * (this.night ? NIGHT_LURK[this.difficulty] : 1);
       } else {
         this.state[i] = Z_WANDER;
         this.timer[i] = 1 + this.rnd() * 5;
@@ -1344,7 +1345,7 @@ export class Crowd {
     if (st === Z_SEEK && (this.path[i] || this.reqDest[i] >= 0)) return;
     this.smellT[i] = this.time + 1.2 + this.rnd() * 0.8;
     // Each whiff is only followed sometimes, so zombies are not all pulled off the streets into buildings.
-    if (this.rnd() > Math.min(1, SMELL_CHANCE[this.difficulty] * (this.night ? NIGHT_SMELL_BOOST : 1))) return;
+    if (this.rnd() > Math.min(1, SMELL_CHANCE[this.difficulty] * (this.night ? NIGHT_SMELL_BOOST[this.difficulty] : 1))) return;
     const ex = this.x[i];
     const ez = this.z[i];
     const r2 = ZOMBIE_SMELL * ZOMBIE_SMELL;

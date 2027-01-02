@@ -45,8 +45,10 @@ export const INDOOR_START = 0.37;
 /** Night missions: this share of civilians start inside, each in their own room with the door closed. */
 export const NIGHT_INDOOR_START = 0.88;
 /** Night zombies follow whiffs and noises more readily and search buildings floor by floor. */
-export const NIGHT_SMELL_BOOST = 1.6;
+export const NIGHT_SMELL_BOOST: Record<Difficulty, number> = { easy: 3.3, medium: 1.6, hard: 1 };
 export const NIGHT_NOISE_BOOST = 1.5;
+/** Night zombies lurk for a fraction of the day time (they keep searching room to room). */
+export const NIGHT_LURK: Record<Difficulty, number> = { easy: 0.15, medium: 0.8, hard: 1 };
 /** A building loses power for the rest of the mission when this many zombies are inside it at once. */
 export const POWER_CUT_ZOMBIES = 10;
 /** Weapon torch reach (m) and cone half-angle (rad). */

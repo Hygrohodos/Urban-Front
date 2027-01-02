@@ -99,7 +99,9 @@ try {
   await page.evaluate(() => {
     window.__ZRT__.sim.cutPower(5);
   });
-  await page.waitForTimeout(2500);
+  // The flicker runs on render frames (software GL is slow), so wait for the condition rather than a fixed time.
+  await page.waitForFunction(() => !window.__ZRT__.litBuildings(5), null, { timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(500);
   const pc = await page.evaluate(() => ({ dark: !window.__ZRT__.litBuildings(5), other: window.__ZRT__.litBuildings(6), flag: window.__ZRT__.sim.powerOut[5] }));
   check(pc.dark, "power-cut building's lights and windows go dark");
   check(pc.other, "other buildings stay lit");
