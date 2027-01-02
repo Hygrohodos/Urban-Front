@@ -184,10 +184,74 @@ export class ZrtAudio {
     o.onended = () => pan.disconnect();
   }
 
+  /** A flat (non-positional) tone: the device countdown beeps and the arming chirp. */
+  private beep(freq: number, dur: number, gain: number, endFreq = freq): void {
+    const c = this.ctx;
+    if (!c || !this.master || this.muted) return;
+    const now = c.currentTime;
+    const o = c.createOscillator();
+    o.type = "square";
+    o.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) o.frequency.exponentialRampToValueAtTime(endFreq, now + dur);
+    const g = c.createGain();
+    g.gain.setValueAtTime(gain, now);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    o.connect(g).connect(this.master);
+    o.start(now);
+    o.stop(now + dur + 0.02);
+  }
+
+  /** The nuclear blast: a huge explosion, a rising shockwave whoosh and a long sub rumble. */
+  private nukeBlast(): void {
+    const c = this.ctx;
+    if (!c || !this.master || this.muted) return;
+    const now = c.currentTime;
+    this.explosion(0, 0, 0, 1);
+    const o = c.createOscillator();
+    o.type = "sawtooth";
+    o.frequency.setValueAtTime(70, now);
+    o.frequency.exponentialRampToValueAtTime(22, now + 2.5);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.7, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 2.6);
+    o.connect(g).connect(this.master);
+    o.start(now);
+    o.stop(now + 2.7);
+    if (this.noise) {
+      const src = c.createBufferSource();
+      src.buffer = this.noise;
+      const f = c.createBiquadFilter();
+      f.type = "lowpass";
+      f.frequency.setValueAtTime(200, now);
+      f.frequency.exponentialRampToValueAtTime(3500, now + 0.6);
+      f.frequency.exponentialRampToValueAtTime(120, now + 2.4);
+      const ng = c.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.exponentialRampToValueAtTime(0.9, now + 0.3);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 2.5);
+      src.connect(f).connect(ng).connect(this.master);
+      src.start(now);
+      src.stop(now + 2.6);
+    }
+  }
+
   handle(events: SimEvent[], px: number, py: number, pz: number): void {
     for (const e of events) {
       const d = Math.hypot(e.x - px, e.z - pz);
       switch (e.type) {
+        case "nuke-drop":
+          this.beep(600, 0.25, 0.18, 300);
+          break;
+        case "nuke-armed":
+          this.beep(400, 0.5, 0.25, 1600);
+          break;
+        case "nuke-beep":
+          this.beep(1150, 0.08, 0.22);
+          break;
+        case "nuke-detonate":
+          this.nukeBlast();
+          break;
         case "scream":
           if (d < 160) this.scream(e.x, e.y, e.z);
           break;

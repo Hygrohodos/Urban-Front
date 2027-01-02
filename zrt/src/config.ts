@@ -14,6 +14,17 @@ export const ZOMBIE_WANDER = ZOMBIE_SPEED * 0.45;
 export const PLAYER_SPEED = 8.4;
 /** The first time this % of the population has been infected, a minigun supply crate drops (once per mission). */
 export const MINIGUN_DROP_PCT = 50;
+/** Nuke finale: the first time this % is infected a helicopter lowers a nuclear device onto a tall roof. */
+export const NUKE_DROP_PCT = 70;
+/** The device lands 60-150 m from the player. */
+export const NUKE_MIN_DIST = 60;
+export const NUKE_MAX_DIST = 150;
+/** Hold ARM within NUKE_ARM_RANGE of the device for NUKE_ARM_SECONDS; the countdown then runs NUKE_COUNTDOWN seconds. */
+export const NUKE_ARM_SECONDS = 5;
+export const NUKE_ARM_RANGE = 2;
+export const NUKE_COUNTDOWN = 60;
+/** Slow-mo after detonation (real seconds before the results show, and the time scale during it). */
+export const NUKE_SLOWMO_SECONDS = 1.6;
 /** A hit above this height over a zombie's feet is a headshot and kills it outright. */
 export const HEAD_HEIGHT = 1.4;
 

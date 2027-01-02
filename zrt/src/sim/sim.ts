@@ -11,6 +11,12 @@ import {
   PLAYER_MAX_HP,
   PLAYER_SPEED,
   MINIGUN_DROP_PCT,
+  NUKE_ARM_RANGE,
+  NUKE_ARM_SECONDS,
+  NUKE_COUNTDOWN,
+  NUKE_DROP_PCT,
+  NUKE_MAX_DIST,
+  NUKE_MIN_DIST,
   HEAD_HEIGHT,
   RULES,
   ZOMBIE_REACH,
@@ -65,6 +71,8 @@ export interface Controls {
   /** Auto-fire (Urban Front): shoot by itself while the crosshair is on a zombie in range with a clear line. */
   autoFire?: boolean;
   barricade: boolean;
+  /** Held: arm the nuclear device (within NUKE_ARM_RANGE of it for NUKE_ARM_SECONDS). */
+  arm?: boolean;
   /** Edge-triggered (true for one update): reload, cycle weapon, throw a grenade. */
   reload?: boolean;
   swap?: boolean;
@@ -99,6 +107,26 @@ export interface MinigunDrop {
   taken: boolean;
   roof: boolean;
 }
+
+/** The 70%-infected nuclear device, lowered by helicopter onto a tall roof. */
+export interface NukeDevice {
+  x: number;
+  /** Current height (hangs under the helicopter until it is set down on the roof). */
+  y: number;
+  z: number;
+  roofY: number;
+  building: number;
+  landed: boolean;
+  /** 0..1 progress of the ARM hold. */
+  armProgress: number;
+  armed: boolean;
+  /** Seconds left once armed. */
+  countdown: number;
+  detonated: boolean;
+}
+
+/** Seconds the helicopter takes to lower the device to the roof. */
+const NUKE_LOWER_S = 4;
 
 /** Parachute descent speed (m/s) and start height above the landing spot. */
 const DROP_FALL = 7;
@@ -142,13 +170,15 @@ export interface Heli {
   z: number;
   yaw: number;
   stage: "in" | "drop" | "out";
+  /** "nuke": the nuclear-device helicopter (carries no squad bot). */
+  cargo?: "nuke";
   tx: number;
   ty: number;
   tz: number;
   ox: number;
   oz: number;
   timer: number;
-  bot: Bot;
+  bot: Bot | null;
   groundY: number;
 }
 
@@ -207,6 +237,13 @@ export class Sim {
   reinforcementsCalled = 0;
   /** The 50%-infected minigun supply crate: set once per mission, null until then; `taken` once picked up. */
   minigunDrop: MinigunDrop | null = null;
+  /** The nuke finale device: set once per mission when infection first reaches NUKE_DROP_PCT. */
+  nuke: NukeDevice | null = null;
+  /** Zombies killed by the player (guns and grenades) and by squad bots. */
+  killsPlayer = 0;
+  killsSquad = 0;
+  /** True when the mission ended because the armed device went off. */
+  detonated = false;
   /** Nearest door in reach (-1 = none) and whether holding BAR there would build or remove a barricade. */
   barricadeDoor = -1;
   barricadeMode: "build" | "remove" | null = null;
@@ -318,8 +355,10 @@ export class Sim {
     this.updateReinforcements();
     this.updateMinigunDrop(dt);
     this.updateHelis(dt);
+    this.updateNuke(dt, ctl);
     this.updatePower(dt);
     if (this.player.hp <= 0 || !this.player.alive) this.finish(false);
+    else if (this.detonated) this.finish(true);
     else if (this.patientZeroSpawned && this.crowd.zombies === 0) this.finish(true);
   }
 
@@ -552,6 +591,7 @@ export class Sim {
     const c = this.crowd;
     this.events.push({ type: "blast", x, y, z });
     c.hearNoise(x, y, z, 45);
+    const killedBefore = c.zombiesKilled;
     for (let i = 0; i < c.count; i++) {
       const k = c.kind[i];
       if (k !== KIND_ZOMBIE && k !== KIND_CIV) continue;
@@ -566,6 +606,7 @@ export class Sim {
         }
       } else c.damage(i, NADE_DAMAGE * (1 - 0.6 * (d / NADE_BLAST)));
     }
+    this.creditKills(c.zombiesKilled - killedBefore, true);
     const p = this.player;
     const dp = Math.hypot(p.x - x, p.z - z);
     if (p.alive && dp < NADE_BLAST && Math.abs(p.y + 1 - y) < 3 && this.world.los(x, y + 0.4, z, p.x, p.y + 1, p.z)) {
@@ -630,7 +671,7 @@ export class Sim {
 
   /** Fire one hitscan round. Returns the actor index hit (or -1). */
   shoot(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, spread: number, byPlayer: boolean, damage = BOT_DAMAGE, range = 70): number {
-    void byPlayer;
+    const killedBefore = this.crowd.zombiesKilled;
     const sx = dx + (this.rnd() - 0.5) * spread * 2;
     const sy = dy + (this.rnd() - 0.5) * spread * 2;
     const sz = dz + (this.rnd() - 0.5) * spread * 2;
@@ -641,9 +682,17 @@ export class Sim {
       const head = this.crowd.kind[hit.index] === KIND_ZOMBIE && hit.y > this.crowd.y[hit.index] + HEAD_HEIGHT;
       if (head) this.headHit = true;
       this.crowd.damage(hit.index, head ? Math.max(damage, this.crowd.hp[hit.index]) : damage);
+      this.creditKills(this.crowd.zombiesKilled - killedBefore, byPlayer);
       return hit.index;
     }
     return -1;
+  }
+
+  /** Zombie kills go to the player (guns, grenades) or to the squad, counted separately. */
+  private creditKills(n: number, byPlayer: boolean): void {
+    if (n <= 0) return;
+    if (byPlayer) this.killsPlayer += n;
+    else this.killsSquad += n;
   }
 
   private onBite(target: number, zombie: number): void {
@@ -744,6 +793,105 @@ export class Sim {
     }
   }
 
+  // ------------------------------------------------------------ nuke finale
+
+  /** The tallest buildings 60-150 m from the player (falling back to any building in range, then the nearest). */
+  private pickNukeBuilding(): number {
+    const p = this.player;
+    const bs = this.map.buildings;
+    const dist = (i: number): number => Math.hypot(bs[i].ropePoint.x - p.x, bs[i].ropePoint.z - p.z);
+    let pool: number[] = [];
+    for (let i = 0; i < bs.length; i++) if (dist(i) >= NUKE_MIN_DIST && dist(i) <= NUKE_MAX_DIST) pool.push(i);
+    if (pool.length === 0) {
+      // Nothing in range: take the building closest to the middle of the range.
+      const mid = (NUKE_MIN_DIST + NUKE_MAX_DIST) / 2;
+      let best = 0;
+      for (let i = 1; i < bs.length; i++) if (Math.abs(dist(i) - mid) < Math.abs(dist(best) - mid)) best = i;
+      return best;
+    }
+    const tallest = Math.max(...pool.map((i) => bs[i].floors));
+    pool = pool.filter((i) => bs[i].floors >= tallest - (tallest >= 4 ? 1 : 0));
+    return pool[Math.floor(this.dropRnd() * pool.length)];
+  }
+
+  /** First time infection reaches NUKE_DROP_PCT: a helicopter lowers the device onto a tall roof. */
+  private callNukeHelicopter(): void {
+    const id = this.pickNukeBuilding();
+    const b = this.map.buildings[id];
+    const roofY = b.floors * b.levelHeight;
+    const hover = roofY + 16;
+    const edge = Math.floor(this.dropRnd() * 4);
+    const ox = edge === 0 ? -260 : edge === 1 ? 260 : (this.dropRnd() - 0.5) * 400;
+    const oz = edge === 2 ? -260 : edge === 3 ? 260 : (this.dropRnd() - 0.5) * 400;
+    this.nuke = {
+      x: b.ropePoint.x,
+      y: hover + 10 - 3,
+      z: b.ropePoint.z,
+      roofY,
+      building: id,
+      landed: false,
+      armProgress: 0,
+      armed: false,
+      countdown: NUKE_COUNTDOWN,
+      detonated: false,
+    };
+    this.helis.push({
+      x: ox,
+      y: hover + 10,
+      z: oz,
+      yaw: 0,
+      stage: "in",
+      cargo: "nuke",
+      tx: b.ropePoint.x,
+      ty: hover,
+      tz: b.ropePoint.z,
+      ox: -ox,
+      oz: -oz,
+      timer: 0,
+      bot: null,
+      groundY: roofY,
+    });
+    this.events.push({ type: "nuke-drop", x: b.ropePoint.x, y: roofY, z: b.ropePoint.z });
+  }
+
+  private nukeBeepT = 0;
+
+  private updateNuke(dt: number, ctl: Controls): void {
+    if (!this.nuke) {
+      if (this.infectedPct >= NUKE_DROP_PCT && this.player.alive) this.callNukeHelicopter();
+      return;
+    }
+    const n = this.nuke;
+    const p = this.player;
+    if (!n.landed || n.detonated) return;
+    if (!n.armed) {
+      const inReach = p.alive && Math.abs(n.roofY - p.y) < 1.5 && Math.hypot(n.x - p.x, n.z - p.z) <= NUKE_ARM_RANGE;
+      // Like un-barricading: hold to arm. Moving away (or letting go) resets the hold; taking damage does not.
+      if (inReach && ctl.arm) n.armProgress = Math.min(1, n.armProgress + dt / NUKE_ARM_SECONDS);
+      else n.armProgress = 0;
+      if (n.armProgress >= 1) {
+        n.armed = true;
+        n.countdown = NUKE_COUNTDOWN;
+        this.nukeBeepT = 0;
+        this.crowd.beginSwarm(p);
+        this.events.push({ type: "nuke-armed", x: n.x, y: n.roofY, z: n.z });
+      }
+      return;
+    }
+    n.countdown -= dt;
+    this.nukeBeepT -= dt;
+    if (this.nukeBeepT <= 0 && n.countdown > 0) {
+      this.nukeBeepT = n.countdown > 30 ? 2 : n.countdown > 10 ? 1 : 0.4;
+      this.events.push({ type: "nuke-beep", x: n.x, y: n.roofY, z: n.z });
+    }
+    if (n.countdown <= 0) {
+      n.countdown = 0;
+      n.detonated = true;
+      this.detonated = true;
+      this.events.push({ type: "nuke-detonate", x: n.x, y: n.roofY, z: n.z });
+    }
+  }
+
   private callHelicopter(): void {
     const d = this.dropPoint();
     const edge = Math.floor(this.rnd() * 4);
@@ -798,11 +946,24 @@ export class Sim {
           h.yaw = Math.atan2(dx, dz);
         }
         h.y += Math.max(-8 * dt, Math.min(8 * dt, dy));
+        if (h.cargo && this.nuke) this.nuke.y = h.y - 3;
         if (d < 1.5) {
           h.stage = "drop";
           h.timer = 0;
         }
-      } else if (h.stage === "drop") {
+      } else if (h.stage === "drop" && h.cargo) {
+        // Lower the device onto the roof on a cable, then fly off.
+        h.timer += dt;
+        const n = this.nuke!;
+        const t = Math.min(1, h.timer / NUKE_LOWER_S);
+        n.y = h.ty - 3 + (n.roofY - (h.ty - 3)) * t;
+        if (t >= 1) {
+          n.y = n.roofY;
+          n.landed = true;
+          h.stage = "out";
+          h.timer = 0;
+        }
+      } else if (h.stage === "drop" && h.bot) {
         h.timer += dt;
         // Fast-rope: the bot slides down in ~2.2 s.
         const t = Math.min(1, h.timer / 2.2);
