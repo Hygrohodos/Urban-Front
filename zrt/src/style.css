@@ -214,6 +214,38 @@ html:not(.touch-device) #stick-base, html:not(.touch-device) #aim-base { display
   #ammo { right: auto; left: 50%; transform: translateX(-50%); top: auto; bottom: calc(5px + var(--safe-bottom)); width: max-content; height: max-content; }
 }
 
+/* ---- Nuke finale ---- */
+.counts.kills { margin-top: 0.1em; }
+#nuke-timer {
+  position: absolute; left: 50%; transform: translateX(-50%); top: calc(2px + var(--safe-top)); z-index: 4;
+  font-size: 3.2em; font-weight: 900; line-height: 1; letter-spacing: 0.04em; font-variant-numeric: tabular-nums;
+  color: #ff4a3a; text-shadow: 0 0 12px rgba(255, 60, 40, 0.8), 0 2px 0 #000; pointer-events: none;
+}
+#nuke-timer.last { color: #fff; animation: nukepulse 0.4s infinite alternate; }
+@keyframes nukepulse { from { opacity: 1; } to { opacity: 0.45; } }
+#hud.countdown #inf-panel { top: calc(48px + var(--safe-top)); }
+#objective {
+  position: absolute; left: 50%; transform: translateX(-50%); top: calc(88px + var(--safe-top)); padding: 0.25em 0.8em; border-radius: 99px;
+  background: rgba(60, 40, 0, 0.78); border: 1px solid #ffd23a; color: #ffd23a; font-weight: 800; font-size: 0.85em; white-space: nowrap; pointer-events: none;
+}
+#hud.countdown #objective { top: calc(132px + var(--safe-top)); }
+#nuke-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 6; }
+#btn-arm { background: rgba(255, 210, 58, 0.6); --p: 0; }
+#btn-arm::after {
+  content: ""; position: absolute; inset: -5px; border-radius: 16px; padding: 3px; opacity: 0; pointer-events: none;
+  background: conic-gradient(#ff4a3a calc(var(--p) * 1turn), transparent 0);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+}
+#btn-arm.holding::after { opacity: 1; }
+.touch-btn.extra-4 { left: calc(190px + var(--safe-left)); }
+@media (max-height: 500px) and (orientation: landscape) {
+  .touch-btn.extra-4 { left: calc(184px + var(--safe-left)); }
+  #nuke-timer { font-size: 2.6em; }
+  #hud.countdown #inf-panel { top: calc(38px + var(--safe-top)); }
+  #objective { top: calc(74px + var(--safe-top)); }
+  #hud.countdown #objective { top: calc(110px + var(--safe-top)); }
+}
+
 #rotate-hint { display: none; position: absolute; inset: 0; z-index: 50; place-items: center; background: rgba(5, 9, 7, 0.96); font-size: 1.3em; text-align: center; padding: 20px; }
 @media (orientation: portrait) { html.touch-device #rotate-hint { display: grid; } }
 @media (max-width: 560px) and (orientation: landscape) { .menu-card { gap: 2vw; } }

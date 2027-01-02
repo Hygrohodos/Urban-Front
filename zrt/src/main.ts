@@ -1,12 +1,12 @@
 import * as THREE from "three";
-import { DEFAULT_POPULATION, MAX_ACTORS, RULES, minimapShowsZombies, STRESS_MAX, STRESS_MIN, DIFFICULTIES, type Difficulty } from "./config";
+import { NUKE_ARM_RANGE, NUKE_SLOWMO_SECONDS, DEFAULT_POPULATION, MAX_ACTORS, RULES, minimapShowsZombies, STRESS_MAX, STRESS_MIN, DIFFICULTIES, type Difficulty } from "./config";
 import { generateMap } from "./map/gen";
 import { CityView } from "./render/city";
 import { PeopleView } from "./render/people";
 import { SquadView } from "./render/squad";
 import { ZrtAudio } from "./render/audio";
 import { Sim, EYE, EYE_CROUCH, type Controls } from "./sim/sim";
-import { buildIndicators, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
+import { buildIndicators, relBearing, IND_BINS, TAG_FLASH_S } from "./sim/indicators";
 import { KIND_ZOMBIE } from "./sim/crowd";
 import { currentWeapon, NADE_BLAST } from "./sim/gear";
 import { QUALITIES, loadSettings, qualityParams, saveSettings, type Quality } from "./settings";
@@ -173,6 +173,32 @@ dropGroup.visible = false;
   dropGroup.add(box, band, chute, beacon);
   scene.add(dropGroup);
 }
+// Nuclear device (70% finale): a hazard-striped case on the roof with a tall orange beacon and a smoke column.
+const nukeGroup = new THREE.Group();
+nukeGroup.visible = false;
+const nukeLamp = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3a2a }));
+{
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 0.9), new THREE.MeshLambertMaterial({ color: 0x4a5058 }));
+  body.position.y = 0.45;
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.34, 0.16, 0.94), new THREE.MeshBasicMaterial({ color: 0xffd23a }));
+  stripe.position.y = 0.55;
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.5, 12), new THREE.MeshLambertMaterial({ color: 0x8fd14a }));
+  drum.position.y = 1.15;
+  nukeLamp.position.set(0.5, 1.0, 0.3);
+  const beacon = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.35, 0.35, 120, 8, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.38, depthWrite: false }),
+  );
+  beacon.position.y = 60;
+  const smoke = new THREE.Mesh(
+    new THREE.ConeGeometry(2.4, 26, 10, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x777777, transparent: true, opacity: 0.32, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  smoke.position.y = 14;
+  smoke.name = "smoke";
+  nukeGroup.add(body, stripe, drum, nukeLamp, beacon, smoke);
+  scene.add(nukeGroup);
+}
 // Urban Front's grenade model, spin, explosion particles/fireball and camera shake.
 const nadeMeshes: THREE.Group[] = [];
 const fx = new Fx(settings.quality === "high" ? 1 : settings.quality === "medium" ? 0.7 : 0.35);
@@ -271,6 +297,9 @@ let resultsAt = 0;
 let lastPz = false;
 let lastReinf = 0;
 let lastKilled = 0;
+let lastNukeDrop = false;
+/** performance.now() of the detonation (drives the white flash and the slow-mo), 0 = none. */
+let nukeAt = 0;
 
 const ctl: Controls = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
 const input = {
@@ -281,6 +310,7 @@ const input = {
   mouseFire: false,
   jumpQueued: false,
   barBtn: false,
+  armBtn: false,
   reloadQueued: false,
   swapQueued: false,
   nadeQueued: false,
@@ -304,6 +334,10 @@ function startGame(): void {
   lastPz = false;
   lastReinf = 0;
   lastKilled = 0;
+  lastNukeDrop = false;
+  nukeAt = 0;
+  $("nuke-flash").style.opacity = "0";
+  input.armBtn = false;
   show("menu", false);
   show("results", false);
   show("pause", false);
@@ -676,6 +710,7 @@ const setFire = (on: boolean): void => {
 holdButton("btn-fire", setFire, true);
 holdButton("btn-fire-left", setFire, true);
 holdButton("btn-barricade", (on) => (input.barBtn = on));
+holdButton("btn-arm", (on) => (input.armBtn = on));
 const toggleTorch = (): void => {
   if (!nightRig.on) return;
   nightRig.setTorch(!nightRig.torchOn);
@@ -743,6 +778,7 @@ function buildControls(): void {
   ctl.fire = input.fireBtn || input.mouseFire;
   ctl.autoFire = autoFireOn();
   ctl.barricade = input.barBtn || k.has("KeyE");
+  ctl.arm = input.armBtn || k.has("KeyF");
   ctl.jump = input.jumpQueued;
   input.jumpQueued = false;
   ctl.reload = input.reloadQueued;
@@ -809,6 +845,8 @@ function updateHud(s: Sim): void {
   $("cnt-z").textContent = String(s.zombies);
   $("cnt-c").textContent = String(s.civilians);
   $("cnt-s").textContent = `${s.squadAlive}/${s.reinforcementsDue}`;
+  $("cnt-k").textContent = String(s.killsPlayer);
+  $("cnt-sk").textContent = String(s.killsSquad);
   ($("hp-fill") as HTMLElement).style.width = `${Math.max(0, s.player.hp)}%`;
   const w = currentWeapon(s.gear);
   const def = WEAPONS[w.id];
@@ -842,6 +880,42 @@ function updateHud(s: Sim): void {
     lastKilled = s.crowd.civKilled;
     toast(`Civilian down! Friendly fire: ${lastKilled}`);
   }
+  updateNukeHud(s);
+}
+
+/** Nuke finale HUD: objective banner, ARM button with progress ring, and the big countdown. */
+function updateNukeHud(s: Sim): void {
+  const n = s.nuke;
+  const timer = $("nuke-timer");
+  const obj = $("objective");
+  const arm = $("btn-arm");
+  const hud = $("hud");
+  if (!n) {
+    timer.classList.add("hidden");
+    obj.classList.add("hidden");
+    arm.classList.add("hidden");
+    hud.classList.remove("countdown");
+    return;
+  }
+  const d = Math.hypot(n.x - s.player.x, n.z - s.player.z);
+  const reach = n.landed && !n.armed && Math.abs(n.roofY - s.player.y) < 1.5 && d <= NUKE_ARM_RANGE + 1.5;
+  arm.classList.toggle("hidden", !reach);
+  arm.classList.toggle("holding", reach && n.armProgress > 0);
+  arm.style.setProperty("--p", String(Math.min(1, n.armProgress)));
+  const counting = n.armed && !n.detonated;
+  timer.classList.toggle("hidden", !counting);
+  hud.classList.toggle("countdown", counting);
+  timer.textContent = Math.max(0, Math.ceil(n.countdown)).toString();
+  timer.classList.toggle("last", counting && n.countdown <= 10);
+  obj.classList.toggle("hidden", n.armed);
+  if (!n.armed) {
+    obj.textContent = reach ? "Hold ARM (F) to arm the device" : `NUCLEAR DEVICE: ${d.toFixed(0)} m, roof of the tall building`;
+  }
+  const prompt = $("bar-prompt");
+  if (reach) {
+    prompt.classList.remove("hidden");
+    prompt.textContent = "Hold ARM for 5 s";
+  }
 }
 
 function drawMinimap(s: Sim, t: number): void {
@@ -866,6 +940,26 @@ function drawMinimap(s: Sim, t: number): void {
     const r = 3.5 + Math.sin(t * 6) * 1.2;
     mctx.fillStyle = "#ffd23a";
     mctx.fillRect((md.x + 200) * sc - r, (md.z + 200) * sc - r, r * 2, r * 2);
+  }
+  // Nuclear device objective (every difficulty): pulsing orange diamond with a ring.
+  const nk = s.nuke;
+  if (nk && !nk.detonated) {
+    const nx = (nk.x + 200) * sc;
+    const nz = (nk.z + 200) * sc;
+    const r = 4 + Math.sin(t * 7) * 1.5;
+    mctx.strokeStyle = "#ff8a2a";
+    mctx.lineWidth = 2;
+    mctx.beginPath();
+    mctx.arc(nx, nz, r + 3, 0, Math.PI * 2);
+    mctx.stroke();
+    mctx.fillStyle = nk.armed ? "#ff3a2a" : "#ffd23a";
+    mctx.beginPath();
+    mctx.moveTo(nx, nz - r);
+    mctx.lineTo(nx + r, nz);
+    mctx.lineTo(nx, nz + r);
+    mctx.lineTo(nx - r, nz);
+    mctx.closePath();
+    mctx.fill();
   }
   // Ammo crates (Easy and Medium only): small green squares for the ones ready to use.
   if (s.difficulty !== "hard") {
@@ -945,6 +1039,29 @@ function drawPings(s: Sim, t: number): void {
     pctx.arc(w / 2, h / 2, radius, mid - half, mid + half);
     pctx.stroke();
   }
+  // Objective marker (every difficulty): an orange chevron on the ring toward the nuclear device.
+  const nk = s.nuke;
+  if (nk && !nk.detonated) {
+    const rel = relBearing(s.player.x, s.player.z, s.player.yaw, nk.x, nk.z);
+    const a = rel - Math.PI / 2;
+    const r2 = radius * 1.45;
+    const cx = w / 2 + Math.cos(a) * r2;
+    const cy = h / 2 + Math.sin(a) * r2;
+    const sz = Math.max(6, unit * 0.022);
+    const pulse = 0.7 + 0.3 * Math.sin(t * 6);
+    pctx.save();
+    pctx.translate(cx, cy);
+    pctx.rotate(rel);
+    pctx.fillStyle = nk.armed ? `rgba(255,60,40,${pulse.toFixed(2)})` : `rgba(255,190,40,${pulse.toFixed(2)})`;
+    pctx.beginPath();
+    pctx.moveTo(0, -sz);
+    pctx.lineTo(sz * 0.8, sz * 0.7);
+    pctx.lineTo(0, sz * 0.2);
+    pctx.lineTo(-sz * 0.8, sz * 0.7);
+    pctx.closePath();
+    pctx.fill();
+    pctx.restore();
+  }
 }
 
 function showResults(s: Sim): void {
@@ -954,13 +1071,14 @@ function showResults(s: Sim): void {
   show("hud", false);
   show("results", true);
   const title = $("res-title");
-  title.textContent = r.survived ? "Outbreak contained" : "Mission failed";
+  title.textContent = r.survived ? (s.detonated ? "Mission complete: device detonated" : "Outbreak contained") : "Mission failed";
   title.className = r.survived ? "good" : "bad";
   $("res-stars").innerHTML = [1, 2, 3].map((n) => `<span class="${n <= r.stars ? "" : "off"}">★</span>`).join("");
   const mm = Math.floor(r.seconds / 60);
   const ss = Math.floor(r.seconds % 60).toString().padStart(2, "0");
   const rows: [string, string, boolean?][] = [
-    ["Result", r.survived ? "No zombies remain" : s.lossReason || "Failed"],
+    ["Result", r.survived ? (s.detonated ? "Device detonated" : "No zombies remain") : s.lossReason || "Failed"],
+    ["Zombies killed", `${s.killsPlayer} (squad: ${s.killsSquad})`],
     ["Population", String(r.population)],
     ["Infected", `${r.everInfected} (${r.infectedPct.toFixed(0)}%)`],
     ["Shot by friendly fire", String(r.civiliansKilled)],
@@ -1134,7 +1252,21 @@ function frame(now: number): void {
     }
     if (e.type === "blast") spawnBlast(e.x, e.y + 0.4, e.z, p.x, p.y, p.z);
   }
-  updateBlastFx(dt);
+  // Detonation: white flash that fades, and a short slow-mo on the blast effects.
+  const slowmo = nukeAt > 0 && (now - nukeAt) / 1000 < NUKE_SLOWMO_SECONDS;
+  updateBlastFx(slowmo ? dt * 0.25 : dt);
+  if (nukeAt > 0) {
+    const k = (now - nukeAt) / 1000;
+    $("nuke-flash").style.opacity = String(Math.max(0, Math.min(1, 1.4 - k / 1.6)));
+  }
+  const nk = live.nuke;
+  nukeGroup.visible = !!nk && !nk.detonated;
+  if (nk) {
+    nukeGroup.position.set(nk.x, nk.y, nk.z);
+    nukeLamp.visible = Math.sin(clock * (nk.armed ? 14 : 4)) > 0;
+    const smoke = nukeGroup.getObjectByName("smoke");
+    if (smoke) smoke.visible = nk.landed;
+  }
   crateMeshes.forEach((m, i) => (m.visible = live.crateReady(i)));
   const md = live.minigunDrop;
   dropGroup.visible = !!md && !md.taken;
@@ -1153,6 +1285,15 @@ function frame(now: number): void {
     if (e.type === "powercut") {
       city.powerOut(sim.map.buildings.findIndex((b) => e.x >= b.x0 && e.x <= b.x1 && e.z >= b.z0 && e.z <= b.z1));
       if (Math.hypot(e.x - p.x, e.z - p.z) < 60) toast("POWER CUT");
+    }
+    if (e.type === "nuke-drop" && !lastNukeDrop) {
+      lastNukeDrop = true;
+      toast("NUCLEAR DEVICE DEPLOYED – ARM IT");
+    }
+    if (e.type === "nuke-armed") toast("DEVICE ARMED: survive 60 seconds");
+    if (e.type === "nuke-detonate") {
+      nukeAt = now;
+      for (let k = 0; k < 5; k++) spawnBlast(e.x + (Math.random() - 0.5) * 14, e.y + 1 + k * 2, e.z + (Math.random() - 0.5) * 14, p.x, p.y, p.z);
     }
     if (e.type === "minigun-drop") toast("MINIGUN DROPPED");
     if (e.type === "minigun-pickup") toast("MINIGUN: 300 rounds, no reload");
@@ -1184,7 +1325,7 @@ function frame(now: number): void {
   if (running) drawPings(sim, clock);
   else pctx.clearRect(0, 0, pingCanvas.width, pingCanvas.height);
   if (running && sim.phase !== "playing") {
-    if (!resultsAt) resultsAt = now + 1200;
+    if (!resultsAt) resultsAt = now + (sim.detonated ? 3600 : 1200);
     else if (now > resultsAt) showResults(sim);
   }
 }
