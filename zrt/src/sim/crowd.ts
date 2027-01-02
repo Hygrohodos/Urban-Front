@@ -64,7 +64,7 @@ export interface Human {
 }
 
 export interface SimEvent {
-  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty" | "powercut";
+  type: "scream" | "infect" | "bash" | "smash" | "bite" | "kill" | "shot" | "turn" | "reload" | "dry" | "throw" | "blast" | "ammo" | "resupply" | "hit" | "minigun-drop" | "minigun-pickup" | "minigun-empty" | "powercut" | "nuke-drop" | "nuke-armed" | "nuke-beep" | "nuke-detonate";
   x: number;
   y: number;
   z: number;
@@ -169,6 +169,10 @@ export class Crowd {
   everInfected = 0;
   civKilled = 0;
   zombiesKilled = 0;
+  /** Nuke finale: once set, every zombie hunts the player (door and stair pathing) from anywhere on the map. */
+  swarm = false;
+  private swarmNode = -1;
+  private swarmNodeT = 0;
   /** Watchdog escalations (diagnostics / tests). */
   stuckEvents = 0;
 
@@ -591,6 +595,10 @@ export class Crowd {
     this.py = player.y;
     this.pz = player.z;
     this.frame++;
+    if (this.swarm && time >= this.swarmNodeT) {
+      this.swarmNodeT = time + 0.5;
+      this.swarmNode = this.nav.nearestNode(player.x, player.y, player.z);
+    }
     this.civGrid.clear();
     this.zomGrid.clear();
     for (let i = 0; i < this.count; i++) {
@@ -1059,9 +1067,19 @@ export class Crowd {
     this.biteCd[i] -= dt;
     // Touch infection: instant.
     this.touch(i);
+    // Swarm: everyone converges on the player (a zombie already routing somewhere keeps going until it arrives).
+    if (this.swarm) {
+      const sst = this.state[i];
+      if (sst !== Z_CHASE && !(sst === Z_SEEK && (this.path[i] || this.reqDest[i] >= 0))) {
+        this.state[i] = Z_CHASE;
+        this.target[i] = TARGET_PLAYER;
+        this.path[i] = null;
+        this.timer[i] = 1;
+      } else if (sst === Z_CHASE) this.target[i] = TARGET_PLAYER;
+    }
     // Sensing.
     this.senseT[i] -= dt;
-    if (this.senseT[i] <= 0) {
+    if (this.senseT[i] <= 0 && !this.swarm) {
       this.senseT[i] = 0.3 + this.rnd() * 0.2;
       this.zombieSense(i, near, player, bots);
     }
@@ -1404,7 +1422,8 @@ export class Crowd {
         tx = b.x; ty = b.y; tz = b.z; valid = true;
       }
     }
-    if (!valid || Math.hypot(tx - this.x[i], tz - this.z[i]) > RULES[this.difficulty].zombieChaseLose) {
+    const swarming = this.swarm && t === TARGET_PLAYER;
+    if (!valid || (!swarming && Math.hypot(tx - this.x[i], tz - this.z[i]) > RULES[this.difficulty].zombieChaseLose)) {
       // Lost the target: check the last known position, then go back to wandering.
       this.target[i] = NO_TARGET;
       this.state[i] = Z_SEEK;
@@ -1437,9 +1456,9 @@ export class Crowd {
       }
     } else {
       // Cheap chase / different level: follow the graph to the target's node.
-      if (!this.path[i] && this.reqDest[i] < 0 && this.timer[i] > 0.8) {
+      if (!this.path[i] && this.reqDest[i] < 0 && this.timer[i] > (swarming && !near ? 2 : 0.8)) {
         this.timer[i] = 0;
-        const dest = t >= 0 && this.lastNode[t] >= 0 ? this.lastNode[t] : this.nav.nearestNode(tx, ty, tz);
+        const dest = swarming && this.swarmNode >= 0 ? this.swarmNode : t >= 0 && this.lastNode[t] >= 0 ? this.lastNode[t] : this.nav.nearestNode(tx, ty, tz);
         this.requestPath(i, dest);
       }
       if (this.path[i]) {
@@ -1447,6 +1466,27 @@ export class Crowd {
         if (r === "arrived") this.path[i] = null;
       } else this.speed[i] = 0;
     }
+  }
+
+  /** Start the swarm: every living zombie targets the player right now. */
+  beginSwarm(player: Human): void {
+    this.swarm = true;
+    this.swarmNode = this.nav.nearestNode(player.x, player.y, player.z);
+    this.swarmNodeT = this.time + 0.5;
+    for (let i = 0; i < this.count; i++) {
+      if (this.kind[i] !== KIND_ZOMBIE) continue;
+      this.state[i] = Z_CHASE;
+      this.target[i] = TARGET_PLAYER;
+      this.path[i] = null;
+      this.timer[i] = 1;
+      this.lastSeenX[i] = player.x;
+      this.lastSeenZ[i] = player.z;
+    }
+  }
+
+  /** True when zombie `i` is hunting the player (test helper). */
+  targetsPlayer(i: number): boolean {
+    return this.kind[i] === KIND_ZOMBIE && this.state[i] === Z_CHASE && this.target[i] === TARGET_PLAYER;
   }
 
   setBarricade(doorId: number): void {
