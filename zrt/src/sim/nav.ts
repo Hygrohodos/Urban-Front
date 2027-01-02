@@ -25,6 +25,9 @@ export class Nav {
   /** Outdoor nodes calm civilians may walk to (everything but the road centre-line lattice). */
   readonly walkOutdoor: Int32Array;
   readonly indoor: Int32Array;
+  /** Indoor nodes split by level, for the indoor spawn spread. */
+  indoorGround: Int32Array;
+  indoorUpper: Int32Array;
   /** Expansions spent so far (for the stress overlay). */
   expansions = 0;
 
@@ -63,6 +66,10 @@ export class Nav {
     this.outdoor = Int32Array.from(out);
     this.walkOutdoor = Int32Array.from(out.filter((n) => nav.lane[n] !== 1));
     this.indoor = Int32Array.from(ind);
+    this.indoorGround = Int32Array.from(ind.filter((n) => Math.abs(nav.y[n]) < 1));
+    this.indoorUpper = Int32Array.from(ind.filter((n) => Math.abs(nav.y[n]) >= 1));
+    if (this.indoorGround.length === 0) this.indoorGround = this.indoor;
+    if (this.indoorUpper.length === 0) this.indoorUpper = this.indoor;
   }
 
   private ci(v: number): number {

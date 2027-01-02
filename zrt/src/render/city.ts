@@ -1,5 +1,6 @@
 /** Builds the Downtown scene: merged low-poly buildings, streets, props and instanced doors. */
 import * as THREE from "three";
+import { BARRICADE_HP } from "../config";
 import type { Building, MapData, RenderBox } from "../map/types";
 import { makeStreetCar } from "../../../src/models";
 
@@ -222,14 +223,20 @@ export class CityView {
         doorDirty = true;
       }
       const bar = d.barricadeHp > 0 ? 1 : d.barricadeProgress;
-      if (force || bar !== this.lastBar[i]) {
-        this.lastBar[i] = bar;
+      // Damage stage 0-3 (cracked planks): a barricade under attack snaps and sags as its HP drops.
+      const dmg = d.barricadeHp > 0 ? Math.min(3, Math.floor((1 - d.barricadeHp / BARRICADE_HP) * 4)) : 0;
+      const key = bar + dmg * 10;
+      if (force || key !== this.lastBar[i]) {
+        this.lastBar[i] = key;
         const planks = bar >= 1 ? 3 : Math.ceil(bar * 3 - 1e-6);
         for (let k = 0; k < 3; k++) {
           if (k < planks) {
-            const w = d.w + 0.5;
+            const broken = dmg > k; // planks snap from the top down
+            const w = (d.w + 0.5) * (broken ? 0.55 : 1);
+            const sag = broken ? -0.12 * dmg : 0;
+            const off = broken ? (k % 2 ? 0.35 : -0.35) : 0;
             this.leaf.makeScale(d.axis === 0 ? w : 0.14, 0.22, d.axis === 0 ? 0.14 : w);
-            this.leaf.setPosition(d.x, d.y + 0.55 + k * 0.6, d.z + (d.axis === 0 ? 0.12 : 0));
+            this.leaf.setPosition(d.x + (d.axis === 0 ? off : 0), d.y + 0.55 + k * 0.6 + sag, d.z + (d.axis === 0 ? 0.12 : off));
             this.plankMesh.setMatrixAt(i * 3 + k, this.leaf);
           } else this.plankMesh.setMatrixAt(i * 3 + k, this.zero);
         }

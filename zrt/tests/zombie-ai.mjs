@@ -5,7 +5,7 @@ import { loadSim, makeChecker } from "./_load.mjs";
 const { check, finish } = makeChecker();
 const t = await loadSim();
 const { Sim } = await t.load("/zrt/src/sim/sim.ts");
-const { KIND_ZOMBIE, KIND_CIV, C_WAIT, Z_WANDER } = await t.load("/zrt/src/sim/crowd.ts");
+const { KIND_NONE, KIND_ZOMBIE, KIND_CIV, C_WAIT, Z_WANDER } = await t.load("/zrt/src/sim/crowd.ts");
 const { BARRICADE_HP, ZOMBIE_BASH_DPS, ZOMBIE_SMELL } = t.config;
 const map = t.gen.generateMap();
 const IDLE = { mx: 0, mz: 0, jump: false, fire: false, barricade: false };
@@ -108,6 +108,27 @@ try {
     }
     check(min < BARRICADE_HP, "zombie bashing lowers barricade HP");
     check(broke > 0, "barricade breaks when HP hits 0");
+  }
+
+  // ---- indoor spawn ratio (day maps): 35-40% start inside, spread over floors
+  {
+    const sim = new Sim({ difficulty: "medium", population: 400, map, seed: 31 });
+    const c = sim.crowd;
+    let inside = 0;
+    let upper = 0;
+    let n = 0;
+    for (let i = 0; i < c.count; i++) {
+      if (c.kind[i] === KIND_NONE) continue;
+      n++;
+      if (map.nav.flag[c.lastNode[i]] === 1) {
+        inside++;
+        if (c.y[i] > 1) upper++;
+      }
+    }
+    const ratio = inside / n;
+    console.log(`indoor start ${(ratio * 100).toFixed(1)}% of ${n}, ${upper} on upper floors`);
+    check(ratio >= 0.33 && ratio <= 0.42, `35-40% of civilians start indoors (${(ratio * 100).toFixed(1)}%)`);
+    check(upper > inside * 0.3, "indoor starters are spread over upper floors too");
   }
 } finally {
   await t.server.close();

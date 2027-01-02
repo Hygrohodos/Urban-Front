@@ -21,6 +21,7 @@ import {
   ZOMBIE_HP,
   ZOMBIE_REACH,
   ZOMBIE_SMELL,
+  INDOOR_START,
   ZOMBIE_SPEED,
   ZOMBIE_WANDER,
   type Difficulty,
@@ -329,8 +330,9 @@ export class Crowd {
     for (let k = 0; k < n; k++) {
       const i = this.alloc();
       if (i < 0) return;
-      const outdoor = this.rnd() < 0.6;
-      const arr = outdoor ? nav.walkOutdoor : nav.indoor;
+      const outdoor = this.rnd() >= INDOOR_START;
+      // Indoor starters are spread over the ground floor (40%) and the upper floors / basements (60%).
+      const arr = outdoor ? nav.walkOutdoor : this.rnd() < 0.4 ? nav.indoorGround : nav.indoorUpper;
       const node = arr[Math.floor(this.rnd() * arr.length)];
       this.kind[i] = KIND_CIV;
       this.state[i] = C_WAIT;

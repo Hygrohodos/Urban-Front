@@ -147,6 +147,8 @@ dropGroup.visible = false;
 const nadeMeshes: THREE.Group[] = [];
 const fx = new Fx(settings.quality === "high" ? 1 : settings.quality === "medium" ? 0.7 : 0.35);
 scene.add(fx.group);
+const splinterDir = new THREE.Vector3();
+const splinterAt = new THREE.Vector3();
 interface BlastFx {
   fire: THREE.Mesh;
   core: THREE.Mesh;
@@ -1073,6 +1075,15 @@ function frame(now: number): void {
   });
   for (const e of events) {
     if (e.type === "throw") throwKick = 1;
+    if (e.type === "bash" || e.type === "smash") {
+      // Splinters flying off the barricade (a bigger burst when it gives way).
+      const n = e.type === "smash" ? 3 : 1;
+      for (let k = 0; k < n; k++) {
+        splinterDir.set(Math.random() - 0.5, 0.3 + Math.random() * 0.4, Math.random() - 0.5).normalize();
+        splinterAt.set(e.x, e.y + 0.6 + Math.random() * 0.8, e.z);
+        fx.impact(splinterAt, splinterDir, "wall");
+      }
+    }
     if (e.type === "blast") spawnBlast(e.x, e.y + 0.4, e.z, p.x, p.y, p.z);
   }
   updateBlastFx(dt);
