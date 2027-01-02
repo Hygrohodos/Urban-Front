@@ -22,6 +22,7 @@ import {
   ZOMBIE_REACH,
   ZOMBIE_SMELL,
   INDOOR_START,
+  SMELL_CHANCE,
   ZOMBIE_SPEED,
   ZOMBIE_WANDER,
   type Difficulty,
@@ -568,7 +569,9 @@ export class Crowd {
       if (k === KIND_CIV) this.stepCivilian(i, step, near);
       else if (k === KIND_ZOMBIE) {
         this.stepZombie(i, step, near, player, bots);
-        this.separateZombie(i, player, bots);
+        // Far zombies are unseen and walk the graph without collision: separating them just makes head-on pairs
+        // cancel each other's steps forever. Spacing applies once they are near.
+        if (near) this.separateZombie(i, player, bots);
       }
     }
     this.processQueue(true);
@@ -1262,6 +1265,8 @@ export class Crowd {
     if (st === Z_CHASE || this.time < this.smellT[i]) return;
     if (st === Z_SEEK && (this.path[i] || this.reqDest[i] >= 0)) return;
     this.smellT[i] = this.time + 1.2 + this.rnd() * 0.8;
+    // Each whiff is only followed sometimes, so zombies are not all pulled off the streets into buildings.
+    if (this.rnd() > SMELL_CHANCE[this.difficulty]) return;
     const ex = this.x[i];
     const ez = this.z[i];
     const r2 = ZOMBIE_SMELL * ZOMBIE_SMELL;
