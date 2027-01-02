@@ -96,7 +96,8 @@ try {
       sim.crowd.spawnZombieAt(60, 0, 0);
       sim.update(0.016, ctl);
       check(sim.bots.length === bots, `${infected}/${population} infected (${(infected / population) * 100}%) -> ${bots} bots (got ${sim.bots.length})`);
-      check(sim.helis.length === bots, "one helicopter per reinforcement");
+      // (The 70% nuke-device helicopter carries cargo, not a squad bot, so it is not counted here.)
+      check(sim.helis.filter((h) => !h.cargo).length === bots, "one helicopter per reinforcement");
     }
     // Later infections add more, never exceeding four, even with several updates.
     const sim = fresh("medium", 0);
